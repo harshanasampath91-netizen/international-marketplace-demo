@@ -63,6 +63,7 @@ export interface PlatformSettings {
   demoPaymentsOnly: boolean;
   supportEmail: string;
   primaryAccent: string;
+  categoryCommissionRates?: Record<string, number>;
 }
 
 export interface LanguageConfig {
@@ -120,6 +121,17 @@ export interface ShippingZone {
   isActive: boolean;
 }
 
+export type SellerSubscriptionTier = "free_trial_2m" | "monthly" | "annual";
+
+export interface SellerDocumentMetadata {
+  slot: "personal_id" | "business_licence" | "seller_agreement";
+  label: string;
+  fileName: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  storageStatus: "validated_local_pending_storage";
+}
+
 export interface SellerProfile {
   id: string;
   userId: string;
@@ -132,11 +144,26 @@ export interface SellerProfile {
   businessType: string;
   status: SellerStatus;
   customCommissionRate?: number;
-  subscriptionPlan: "Free Starter" | "Pro Global" | "Enterprise";
+  subscriptionPlan:
+    | "Free Starter"
+    | "Pro Global"
+    | "Enterprise"
+    | "Free Trial (2 MONTH)"
+    | "Monthly Subscription"
+    | "Annual Subscription";
   subscriptionMonthlyFee: number;
   subscriptionStatus: "active" | "cancelled";
   createdAt: string;
   rejectionReason?: string;
+  ownerId?: string;
+  ownerMobile?: string;
+  ownerMobileCountryCode?: string;
+  ownerMobileDialCode?: string;
+  ownerMobileNumber?: string;
+  personalEmail?: string;
+  nationality?: string;
+  subscriptionTier?: SellerSubscriptionTier;
+  submittedDocuments?: SellerDocumentMetadata[];
 }
 
 export interface SellerStore {
@@ -209,6 +236,9 @@ export interface Product {
   reviewCount: number;
   stockQuantity: number;
   lowStockThreshold: number;
+  productType?: "physical" | "digital";
+  weightGrams?: number;
+  dimensions?: string;
   images: string[];
   visualTheme: {
     bg: string;
@@ -368,9 +398,18 @@ export interface SellerPayout {
   payoutMethod: string;
   accountSummary: string;
   status: PayoutStatus;
+  payoutReference?: string;
   notes?: string;
   createdAt: string;
   reviewedAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor: string;
+  action: string;
+  target: string;
+  timestamp: string;
 }
 
 export interface PromotionalBanner {

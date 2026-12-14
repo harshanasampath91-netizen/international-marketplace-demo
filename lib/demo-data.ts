@@ -17,11 +17,11 @@ import type {
 
 export const INITIAL_PLATFORM_SETTINGS: PlatformSettings = {
   id: "global",
-  brandName: "International Marketplace Demo",
-  logoText: "GLOBALIA",
+  brandName: "Global Market",
+  logoText: "Global Market",
   tagline: "Discover Stores. Shop Globally. Sell Everywhere.",
   announcementText:
-    "DEMO MARKETPLACE • Multi-Vendor Stores • Multi-Currency & RTL Arabic Ready • Independent Seller Fulfillments",
+    "DEMO MARKETPLACE • Global Market Multi-Vendor Stores • Multi-Currency & RTL Arabic Ready",
   defaultLanguage: "en",
   defaultCurrency: "USD",
   commissionModel: "percentage",
@@ -206,6 +206,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Founded in East London, Atelier Nord crafts small-batch outerwear, merino knitwear, and structured daily carry using certified European mills.",
     logoText: "AN",
+    logoUrl: "/images/stores/atelier-nord-logo.svg",
+    bannerUrl: "/images/stores/atelier-nord-banner.jpg",
     bannerPalette: ["#0f172a", "#334155"],
     contactEmail: "concierge@ateliernord.example",
     contactPhone: "+44 20 7946 0192",
@@ -234,6 +236,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Berlin acoustic engineering studio delivering reference wireless headphones, anodized DACs, and tactile desk peripherals directly to listeners.",
     logoText: "AA",
+    logoUrl: "/images/stores/aether-acoustics-logo.svg",
+    bannerUrl: "/images/stores/aether-acoustics-banner.jpg",
     bannerPalette: ["#0f766e", "#134e4a"],
     contactEmail: "support@aether-acoustics.example",
     contactPhone: "+49 30 901820",
@@ -262,6 +266,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Curated stoneware, sculptural desk lamps, and organic Belgian linen crafted for calm architectural interiors.",
     logoText: "KL",
+    logoUrl: "/images/stores/kuroda-living-logo.svg",
+    bannerUrl: "/images/stores/kuroda-living-banner.jpg",
     bannerPalette: ["#7c2d12", "#431407"],
     contactEmail: "hello@kurodaliving.example",
     contactPhone: "+1 415 555 0148",
@@ -290,6 +296,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Formulated in Dubai with cold-pressed prickly pear, saffron peptides, and sustainable agarwood distillations.",
     logoText: "OB",
+    logoUrl: "/images/stores/oasis-botanics-logo.svg",
+    bannerUrl: "/images/stores/oasis-botanics-banner.jpg",
     bannerPalette: ["#831843", "#500724"],
     contactEmail: "care@oasisbotanics.example",
     contactPhone: "+971 4 555 0199",
@@ -318,6 +326,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Engineered in Sydney for marathoners, cyclists, and alpine trekkers seeking uncompromising weight-to-durability ratios.",
     logoText: "AE",
+    logoUrl: "/images/stores/apex-endurance-logo.svg",
+    bannerUrl: "/images/stores/apex-endurance-banner.jpg",
     bannerPalette: ["#1e3a8a", "#172554"],
     contactEmail: "team@apexendurance.example",
     contactPhone: "+61 2 5550 8821",
@@ -346,6 +356,8 @@ export const INITIAL_STORES: SellerStore[] = [
     description:
       "Celebrating Sri Lankan master craftsmanship: vegetable-tanned travel goods, sapphire-crystal field watches, and Nuwara Eliya first-flush teas.",
     logoText: "CC",
+    logoUrl: "/images/stores/ceylon-craft-logo.svg",
+    bannerUrl: "/images/stores/ceylon-craft-banner.jpg",
     bannerPalette: ["#14532d", "#052e16"],
     contactEmail: "studio@ceyloncraft.example",
     contactPhone: "+94 11 255 0188",
@@ -367,6 +379,23 @@ export const INITIAL_STORES: SellerStore[] = [
   },
 ];
 
+const WEBP_PRODUCT_SLUGS = new Set([
+  "akari-linen-table-lamp",
+  "alba-ceylon-cinnamon-elixir",
+  "carbon-folding-trekking-poles",
+  "cast-iron-japanese-teapot",
+  "frankincense-clay-cleansing-balm",
+  "hinoki-cedar-incense-tray",
+  "monolith-monitor-riser",
+  "percussion-recovery-mini-gun",
+  "polarized-cycling-optics",
+  "prickly-pear-night-elixir",
+  "pulse-balanced-desktop-dac",
+  "saffron-peptide-radiance-serum",
+  "studio-condenser-usb-mic",
+  "titanium-insulated-flask",
+]);
+
 function makeProduct(
   idx: number,
   partial: Omit<Product, "id" | "createdAt" | "visualTheme" | "images"> & {
@@ -377,10 +406,11 @@ function makeProduct(
   }
 ): Product {
   const { bg, fg, accent, icon, ...rest } = partial;
+  const ext = WEBP_PRODUCT_SLUGS.has(rest.slug) ? "webp" : "jpg";
   return {
     ...rest,
     id: `prod-${idx}`,
-    images: [`svg://${icon}:${bg}:${fg}:${accent}:1`, `svg://${icon}:${bg}:${fg}:${accent}:2`, `svg://${icon}:${bg}:${fg}:${accent}:3`],
+    images: [`/images/products/${rest.slug}.${ext}`],
     visualTheme: { bg, fg, accent, icon },
     createdAt: new Date(Date.UTC(2026, 9, 1 + idx)).toISOString(),
   };

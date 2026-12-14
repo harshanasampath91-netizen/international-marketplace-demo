@@ -1,6 +1,6 @@
-import { requireAuthenticatedSession } from "@/lib/security/route-guard";
+import { requireRoleSession } from "@/lib/security/route-guard";
 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  await requireAuthenticatedSession("/admin");
+  await requireRoleSession("super_admin", "/admin");
   return <>{children}</>;
 }

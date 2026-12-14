@@ -1,9 +1,17 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import type {
   Address,
   AppNotification,
+  AuditLogEntry,
   CartItem,
   Category,
   CountryConfig,
@@ -23,14 +31,17 @@ import type {
   Product,
   ProductReview,
   PromotionalBanner,
+  SellerDocumentMetadata,
   SellerPayout,
   SellerProfile,
   SellerStatus,
   SellerStore,
+  SellerSubscriptionTier,
   UserRole,
 } from "@/types";
 import { INITIAL_LANGUAGES, translate, type TranslationKeys } from "@/lib/i18n/dictionaries";
 import { INITIAL_CURRENCIES, convertCurrency, convertToUSD, formatMoney, resolveSettlementCurrency } from "@/utils/currency";
+import { DEMO_UI_COOKIE, isDemoModeEnabled, type DemoUiHint } from "@/lib/security/demo-mode";
 import {
   INITIAL_ADDRESSES,
   INITIAL_BANNERS,
@@ -48,7 +59,7 @@ import {
   INITIAL_TRANSACTIONS,
 } from "@/lib/demo-data";
 
-const STORAGE_KEY = "globalia_marketplace_state_v1";
+const STORAGE_KEY = "global_market_demo_state_v2";
 
 interface MarketplaceState {
   platformSettings: PlatformSettings;
@@ -67,6 +78,7 @@ interface MarketplaceState {
   payouts: SellerPayout[];
   banners: PromotionalBanner[];
   notifications: AppNotification[];
+  auditLogs: AuditLogEntry[];
   cart: CartItem[];
   wishlistProductIds: string[];
   activeLanguage: LanguageCode;
@@ -92,6 +104,15 @@ const DEFAULT_STATE: MarketplaceState = {
   payouts: INITIAL_PAYOUTS,
   banners: INITIAL_BANNERS,
   notifications: INITIAL_NOTIFICATIONS,
+  auditLogs: [
+    {
+      id: "aud-1",
+      actor: "Super Admin",
+      action: "Initialized Demo Sandbox",
+      target: "Global Market Platform",
+      timestamp: "2026-12-10T09:00:00Z",
+    },
+  ],
   cart: [
     { id: "ci-seed-1", productId: "prod-1", variantId: "v-1-2", storeId: "store-1", quantity: 1 },
     { id: "ci-seed-2", productId: "prod-6", variantId: "v-6-1", storeId: "store-2", quantity: 1 },
@@ -117,6 +138,17 @@ interface SellerRegistrationInput {
   businessAddress: string;
   businessType: string;
   storeName?: string;
+  ownerId?: string;
+  ownerMobile?: string;
+  ownerMobileCountryCode?: string;
+  ownerMobileDialCode?: string;
+  ownerMobileNumber?: string;
+  personalEmail?: string;
+  nationality?: string;
+  subscriptionTier?: SellerSubscriptionTier;
+  subscriptionPlan?: SellerProfile["subscriptionPlan"];
+  subscriptionMonthlyFee?: number;
+  submittedDocuments?: SellerDocumentMetadata[];
 }
 
 interface CheckoutInput {
@@ -133,6 +165,7 @@ interface CheckoutInput {
 
 interface MarketplaceContextValue extends MarketplaceState {
   isHydrated: boolean;
+  demoModeEnabled: boolean;
   direction: "ltr" | "rtl";
   t: (key: keyof TranslationKeys) => string;
   formatProductPrice: (amount: number, fromCurrency: CurrencyCode) => string;
@@ -141,7 +174,9 @@ interface MarketplaceContextValue extends MarketplaceState {
   setCurrency: (code: CurrencyCode) => void;
   setCountry: (code: string, applySuggestedLocale?: boolean) => void;
   switchDemoRole: (role: UserRole, sellerId?: string) => void;
-  loginAsCustomer: (email: string, name?: string, countryCode?: string) => void;
+  loginAsCustomer: (email: string, name?: string, countryCode?: string, phone?: string) => void;
+  updateCustomerProfile: (updates: Partial<Pick<CustomerAccount, "name" | "phone" | "notificationEmail" | "notificationOrders">>) => void;
+  updateSellerProfile: (sellerId: string, updates: Partial<Pick<SellerProfile, "fullName" | "phone" | "businessAddress" | "businessType">>) => void;
   logoutToGuest: () => void;
   // Cart & Wishlist
   addToCart: (productId: string, quantity?: number, variantId?: string) => void;
@@ -179,7 +214,7 @@ interface MarketplaceContextValue extends MarketplaceState {
   deleteAddress: (addressId: string) => void;
   // Payouts & Admin Controls
   requestPayout: (sellerId: string, amountUSD: number, payoutMethod: string, accountSummary: string) => void;
-  updatePayoutStatus: (payoutId: string, status: PayoutStatus, notes?: string) => void;
+  updatePayoutStatus: (payoutId: string, status: PayoutStatus, notes?: string, payoutReference?: string) => void;
   updatePlatformSettings: (updates: Partial<PlatformSettings>) => void;
   upsertCategory: (category: Category) => void;
   deleteCategory: (categoryId: string) => void;
@@ -193,43 +228,162 @@ interface MarketplaceContextValue extends MarketplaceState {
 
 const MarketplaceContext = createContext<MarketplaceContextValue | null>(null);
 
-export function MarketplaceProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<MarketplaceState>(DEFAULT_STATE);
-  const [isHydrated, setIsHydrated] = useState(false);
+interface StoreSnapshot {
+  state: MarketplaceState;
+  isHydrated: boolean;
+}
 
-  useEffect(() => {
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Partial<MarketplaceState>;
-          setState((prev) => ({
-            ...prev,
-            ...parsed,
-            platformSettings: { ...prev.platformSettings, ...(parsed.platformSettings ?? {}) },
-          }));
-        }
-      } catch {
-        // Ignore corrupt localStorage and start fresh
-      } finally {
-        if (active) setIsHydrated(true);
-      }
-    });
-    return () => {
-      active = false;
+const STORE_DEFAULTS_SNAPSHOT: StoreSnapshot = {
+  state: DEFAULT_STATE,
+  isHydrated: true,
+};
+
+let clientSnapshot: StoreSnapshot | null = null;
+const storeListeners = new Set<() => void>();
+
+function applyUiHint(base: MarketplaceState, hint?: DemoUiHint): MarketplaceState {
+  if (!hint) return base;
+  return {
+    ...base,
+    activeLanguage: hint.lang ?? base.activeLanguage,
+    activeCurrency: hint.curr ?? base.activeCurrency,
+    activeCountry: hint.country ?? base.activeCountry,
+    wishlistProductIds: Array.isArray(hint.wishIds) ? hint.wishIds : base.wishlistProductIds,
+    cart:
+      typeof hint.cartCount === "number" && hint.cartCount >= 0
+        ? Array.from({ length: hint.cartCount }, (_, i) => ({
+            id: `ssr-ci-${i}`,
+            productId: `ssr-prod-${i}`,
+            storeId: "ssr-store",
+            quantity: 1,
+          }))
+        : base.cart,
+    currentUser: {
+      id: hint.id ?? base.currentUser.id,
+      name: hint.name ?? base.currentUser.name,
+      email: hint.email ?? base.currentUser.email,
+      role: hint.role ?? base.currentUser.role,
+      sellerId: hint.sellerId,
+      storeId: hint.storeId,
+    },
+  };
+}
+
+function writeDemoUiCookie(state: MarketplaceState) {
+  if (typeof document === "undefined" || !isDemoModeEnabled()) return;
+  try {
+    const hint: DemoUiHint = {
+      id: state.currentUser.id,
+      name: state.currentUser.name,
+      email: state.currentUser.email,
+      role: state.currentUser.role,
+      sellerId: state.currentUser.sellerId,
+      storeId: state.currentUser.storeId,
+      lang: state.activeLanguage,
+      curr: state.activeCurrency,
+      country: state.activeCountry,
+      wishIds: state.wishlistProductIds.slice(0, 30),
+      cartCount: state.cart.reduce((sum, ci) => sum + ci.quantity, 0),
     };
-  }, []);
+    document.cookie = `${DEMO_UI_COOKIE}=${encodeURIComponent(
+      JSON.stringify(hint)
+    )}; Path=/; Max-Age=2592000; SameSite=Lax`;
+  } catch {
+    // Ignore cookie write limits
+  }
+}
 
-  useEffect(() => {
-    if (!isHydrated) return;
+function subscribeStore(listener: () => void): () => void {
+  storeListeners.add(listener);
+  return () => {
+    storeListeners.delete(listener);
+  };
+}
+
+function readClientSnapshot(): StoreSnapshot {
+  if (typeof window === "undefined") return STORE_DEFAULTS_SNAPSHOT;
+  if (clientSnapshot) return clientSnapshot;
+
+  let nextState = DEFAULT_STATE;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<MarketplaceState>;
+      nextState = {
+        ...DEFAULT_STATE,
+        ...parsed,
+        stores: (parsed.stores ?? DEFAULT_STATE.stores).map((st) => {
+          const seed = INITIAL_STORES.find((s) => s.id === st.id);
+          return seed
+            ? {
+                ...seed,
+                ...st,
+                logoUrl: st.logoUrl || seed.logoUrl,
+                bannerUrl: st.bannerUrl || seed.bannerUrl,
+              }
+            : st;
+        }),
+        products: (parsed.products ?? DEFAULT_STATE.products).map((prod) => {
+          const seed = INITIAL_PRODUCTS.find((p) => p.id === prod.id);
+          const hasLegacySvg = prod.images.every((img) => img.startsWith("svg://"));
+          return seed && hasLegacySvg ? { ...prod, images: seed.images } : prod;
+        }),
+        platformSettings: {
+          ...DEFAULT_STATE.platformSettings,
+          ...(parsed.platformSettings ?? {}),
+        },
+      };
+    }
+  } catch {
+    // Ignore corrupt localStorage and start with defaults
+  }
+
+  writeDemoUiCookie(nextState);
+  clientSnapshot = { state: nextState, isHydrated: true };
+  return clientSnapshot;
+}
+
+function setState(updater: MarketplaceState | ((prev: MarketplaceState) => MarketplaceState)) {
+  const current = readClientSnapshot();
+  const nextState = typeof updater === "function" ? updater(current.state) : updater;
+  if (nextState === current.state) return;
+  clientSnapshot = { state: nextState, isHydrated: true };
+  if (typeof window !== "undefined") {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
     } catch {
       // Ignore storage quota errors
     }
-  }, [state, isHydrated]);
+    writeDemoUiCookie(nextState);
+  }
+  storeListeners.forEach((listener) => listener());
+}
+
+export function MarketplaceProvider({
+  children,
+  initialUiHint,
+}: {
+  children: React.ReactNode;
+  initialUiHint?: DemoUiHint;
+}) {
+  const serverSnapshot = useMemo<StoreSnapshot>(
+    () => ({
+      state: applyUiHint(DEFAULT_STATE, initialUiHint),
+      isHydrated: true,
+    }),
+    [initialUiHint]
+  );
+  const getServerSnapshot = useCallback(() => serverSnapshot, [serverSnapshot]);
+  const getClientSnapshot = useCallback(() => {
+    const snap = readClientSnapshot();
+    return snap;
+  }, []);
+
+  const { state, isHydrated } = useSyncExternalStore(
+    subscribeStore,
+    getClientSnapshot,
+    getServerSnapshot
+  );
 
   const direction = useMemo<"ltr" | "rtl">(() => {
     const lang = state.languages.find((l) => l.code === state.activeLanguage);
@@ -288,6 +442,9 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const switchDemoRole = useCallback((role: UserRole, sellerId = "sel-1") => {
+    if (!isDemoModeEnabled()) {
+      return;
+    }
     setState((s) => {
       if (role === "super_admin") {
         return {
@@ -328,44 +485,81 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
     });
   }, []);
 
-  const loginAsCustomer = useCallback((email: string, name?: string, countryCode = "US") => {
-    setState((s) => {
-      const existing = s.customers.find((c) => c.email.toLowerCase() === email.toLowerCase());
-      if (existing) {
+  const loginAsCustomer = useCallback(
+    (email: string, name?: string, countryCode = "US", phone = "") => {
+      setState((s) => {
+        const existing = s.customers.find((c) => c.email.toLowerCase() === email.toLowerCase());
+        if (existing) {
+          return {
+            ...s,
+            currentUser: {
+              id: existing.id,
+              name: existing.name,
+              email: existing.email,
+              role: "customer",
+            },
+          };
+        }
+        const newCust: CustomerAccount = {
+          id: `cust-${Date.now()}`,
+          name: name?.trim() || email.split("@")[0],
+          email,
+          phone: phone.trim(),
+          countryCode,
+          preferredLanguage: s.activeLanguage,
+          preferredCurrency: s.activeCurrency,
+          notificationEmail: true,
+          notificationOrders: true,
+          createdAt: new Date().toISOString(),
+        };
         return {
           ...s,
+          customers: [newCust, ...s.customers],
           currentUser: {
-            id: existing.id,
-            name: existing.name,
-            email: existing.email,
+            id: newCust.id,
+            name: newCust.name,
+            email: newCust.email,
             role: "customer",
           },
         };
-      }
-      const newCust: CustomerAccount = {
-        id: `cust-${Date.now()}`,
-        name: name?.trim() || email.split("@")[0],
-        email,
-        phone: "",
-        countryCode,
-        preferredLanguage: s.activeLanguage,
-        preferredCurrency: s.activeCurrency,
-        notificationEmail: true,
-        notificationOrders: true,
-        createdAt: new Date().toISOString(),
-      };
-      return {
+      });
+    },
+    []
+  );
+
+  const updateCustomerProfile = useCallback(
+    (
+      updates: Partial<
+        Pick<CustomerAccount, "name" | "phone" | "notificationEmail" | "notificationOrders">
+      >
+    ) => {
+      setState((s) => ({
         ...s,
-        customers: [newCust, ...s.customers],
-        currentUser: {
-          id: newCust.id,
-          name: newCust.name,
-          email: newCust.email,
-          role: "customer",
-        },
-      };
-    });
-  }, []);
+        customers: s.customers.map((c) =>
+          c.id === s.currentUser.id ? { ...c, ...updates } : c
+        ),
+        currentUser: updates.name
+          ? { ...s.currentUser, name: updates.name }
+          : s.currentUser,
+      }));
+    },
+    []
+  );
+
+  const updateSellerProfile = useCallback(
+    (
+      sellerId: string,
+      updates: Partial<
+        Pick<SellerProfile, "fullName" | "phone" | "businessAddress" | "businessType">
+      >
+    ) => {
+      setState((s) => ({
+        ...s,
+        sellers: s.sellers.map((se) => (se.id === sellerId ? { ...se, ...updates } : se)),
+      }));
+    },
+    []
+  );
 
   const logoutToGuest = useCallback(() => {
     setState((s) => ({
@@ -644,42 +838,26 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
     [state]
   );
 
+  const canSellerMutate = (
+    s: MarketplaceState,
+    targetStoreId?: string,
+    targetSellerId?: string
+  ): boolean => {
+    if (s.currentUser.role === "super_admin") return true;
+    if (s.currentUser.role !== "seller") return false;
+    const seller = s.sellers.find((se) => se.id === s.currentUser.sellerId);
+    if (!seller || seller.status !== "approved") return false;
+    if (targetSellerId && seller.id !== targetSellerId) return false;
+    if (targetStoreId && s.currentUser.storeId !== targetStoreId) return false;
+    return true;
+  };
+
   const updateSubOrderStatus = useCallback((subOrderId: string, status: OrderStatus, note?: string) => {
     const now = new Date().toISOString();
-    setState((s) => ({
-      ...s,
-      orders: s.orders.map((ord) => ({
-        ...ord,
-        subOrders: ord.subOrders.map((sub) => {
-          if (sub.id !== subOrderId) return sub;
-          return {
-            ...sub,
-            status,
-            updatedAt: now,
-            shipment: {
-              ...sub.shipment,
-              shipmentStatus: status,
-              events: [
-                ...sub.shipment.events,
-                {
-                  id: `ev-${Date.now()}`,
-                  status,
-                  location: "Seller Fulfillment Center",
-                  note: note || `Order status updated to ${status.replace(/_/g, " ")}`,
-                  timestamp: now,
-                },
-              ],
-            },
-          };
-        }),
-      })),
-    }));
-  }, []);
-
-  const updateShipmentDetails: MarketplaceContextValue["updateShipmentDetails"] = useCallback(
-    (subOrderId, payload) => {
-      const now = new Date().toISOString();
-      setState((s) => ({
+    setState((s) => {
+      const targetSub = s.orders.flatMap((o) => o.subOrders).find((sub) => sub.id === subOrderId);
+      if (!targetSub || !canSellerMutate(s, targetSub.storeId)) return s;
+      return {
         ...s,
         orders: s.orders.map((ord) => ({
           ...ord,
@@ -687,27 +865,18 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
             if (sub.id !== subOrderId) return sub;
             return {
               ...sub,
-              status: payload.shipmentStatus,
+              status,
               updatedAt: now,
               shipment: {
                 ...sub.shipment,
-                deliveryMethod: payload.deliveryMethod,
-                courierName: payload.courierName,
-                trackingNumber: payload.trackingNumber,
-                deliveryPersonName: payload.deliveryPersonName,
-                deliveryPersonPhone: payload.deliveryPersonPhone,
-                estimatedDeliveryDate: payload.estimatedDeliveryDate,
-                shipmentStatus: payload.shipmentStatus,
-                deliveryNotes: payload.deliveryNotes,
+                shipmentStatus: status,
                 events: [
                   ...sub.shipment.events,
                   {
                     id: `ev-${Date.now()}`,
-                    status: payload.shipmentStatus,
-                    location: payload.eventLocation || "Seller Dispatch",
-                    note:
-                      payload.deliveryNotes ||
-                      `Delivery updated via ${payload.deliveryMethod.replace(/_/g, " ")}`,
+                    status,
+                    location: "Seller Fulfillment Center",
+                    note: note || `Order status updated to ${status.replace(/_/g, " ")}`,
                     timestamp: now,
                   },
                 ],
@@ -715,7 +884,54 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
             };
           }),
         })),
-      }));
+      };
+    });
+  }, []);
+
+  const updateShipmentDetails: MarketplaceContextValue["updateShipmentDetails"] = useCallback(
+    (subOrderId, payload) => {
+      const now = new Date().toISOString();
+      setState((s) => {
+        const targetSub = s.orders.flatMap((o) => o.subOrders).find((sub) => sub.id === subOrderId);
+        if (!targetSub || !canSellerMutate(s, targetSub.storeId)) return s;
+        return {
+          ...s,
+          orders: s.orders.map((ord) => ({
+            ...ord,
+            subOrders: ord.subOrders.map((sub) => {
+              if (sub.id !== subOrderId) return sub;
+              return {
+                ...sub,
+                status: payload.shipmentStatus,
+                updatedAt: now,
+                shipment: {
+                  ...sub.shipment,
+                  deliveryMethod: payload.deliveryMethod,
+                  courierName: payload.courierName,
+                  trackingNumber: payload.trackingNumber,
+                  deliveryPersonName: payload.deliveryPersonName,
+                  deliveryPersonPhone: payload.deliveryPersonPhone,
+                  estimatedDeliveryDate: payload.estimatedDeliveryDate,
+                  shipmentStatus: payload.shipmentStatus,
+                  deliveryNotes: payload.deliveryNotes,
+                  events: [
+                    ...sub.shipment.events,
+                    {
+                      id: `ev-${Date.now()}`,
+                      status: payload.shipmentStatus,
+                      location: payload.eventLocation || "Seller Dispatch",
+                      note:
+                        payload.deliveryNotes ||
+                        `Delivery updated via ${payload.deliveryMethod.replace(/_/g, " ")}`,
+                      timestamp: now,
+                    },
+                  ],
+                },
+              };
+            }),
+          })),
+        };
+      });
     },
     []
   );
@@ -733,10 +949,22 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
         businessAddress: input.businessAddress,
         businessType: input.businessType,
         status: "pending",
-        subscriptionPlan: state.platformSettings.freeSellerRegistration ? "Free Starter" : "Pro Global",
-        subscriptionMonthlyFee: state.platformSettings.sellerSubscriptionMonthlyFee,
+        subscriptionPlan:
+          input.subscriptionPlan ??
+          (state.platformSettings.freeSellerRegistration ? "Free Starter" : "Pro Global"),
+        subscriptionMonthlyFee:
+          input.subscriptionMonthlyFee ?? state.platformSettings.sellerSubscriptionMonthlyFee,
         subscriptionStatus: "active",
         createdAt: new Date().toISOString(),
+        ownerId: input.ownerId,
+        ownerMobile: input.ownerMobile,
+        ownerMobileCountryCode: input.ownerMobileCountryCode,
+        ownerMobileDialCode: input.ownerMobileDialCode,
+        ownerMobileNumber: input.ownerMobileNumber,
+        personalEmail: input.personalEmail,
+        nationality: input.nationality,
+        subscriptionTier: input.subscriptionTier,
+        submittedDocuments: input.submittedDocuments,
       };
       setState((s) => ({
         ...s,
@@ -761,6 +989,7 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
 
   const updateSellerStatus = useCallback((sellerId: string, status: SellerStatus, reason?: string) => {
     setState((s) => {
+      if (s.currentUser.role !== "super_admin") return s;
       const seller = s.sellers.find((se) => se.id === sellerId);
       if (!seller) return s;
       const existingStore = s.stores.find((st) => st.sellerId === sellerId);
@@ -829,24 +1058,40 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
           se.id === sellerId ? { ...se, status, rejectionReason: reason } : se
         ),
         stores: nextStores,
+        auditLogs: [
+          {
+            id: `aud-${Date.now()}`,
+            actor: "Super Admin",
+            action: `Updated seller status to ${status}`,
+            target: seller.businessName,
+            timestamp: new Date().toISOString(),
+          },
+          ...s.auditLogs,
+        ],
       };
     });
   }, []);
 
   const updateSellerCommission = useCallback((sellerId: string, customRate?: number) => {
-    setState((s) => ({
-      ...s,
-      sellers: s.sellers.map((se) =>
-        se.id === sellerId ? { ...se, customCommissionRate: customRate } : se
-      ),
-    }));
+    setState((s) => {
+      if (s.currentUser.role !== "super_admin") return s;
+      return {
+        ...s,
+        sellers: s.sellers.map((se) =>
+          se.id === sellerId ? { ...se, customCommissionRate: customRate } : se
+        ),
+      };
+    });
   }, []);
 
   const updateStoreDetails = useCallback((storeId: string, updates: Partial<SellerStore>) => {
-    setState((s) => ({
-      ...s,
-      stores: s.stores.map((st) => (st.id === storeId ? { ...st, ...updates } : st)),
-    }));
+    setState((s) => {
+      if (!canSellerMutate(s, storeId)) return s;
+      return {
+        ...s,
+        stores: s.stores.map((st) => (st.id === storeId ? { ...st, ...updates } : st)),
+      };
+    });
   }, []);
 
   const saveProduct = useCallback(
@@ -858,6 +1103,7 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
         createdAt: new Date().toISOString(),
       };
       setState((s) => {
+        if (!canSellerMutate(s, saved.storeId)) return s;
         const exists = s.products.some((p) => p.id === id);
         return {
           ...s,
@@ -872,11 +1118,15 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
   );
 
   const deleteProduct = useCallback((productId: string) => {
-    setState((s) => ({
-      ...s,
-      products: s.products.filter((p) => p.id !== productId),
-      cart: s.cart.filter((ci) => ci.productId !== productId),
-    }));
+    setState((s) => {
+      const target = s.products.find((p) => p.id === productId);
+      if (!target || !canSellerMutate(s, target.storeId)) return s;
+      return {
+        ...s,
+        products: s.products.filter((p) => p.id !== productId),
+        cart: s.cart.filter((ci) => ci.productId !== productId),
+      };
+    });
   }, []);
 
   const addReview = useCallback((review: Omit<ProductReview, "id" | "createdAt">) => {
@@ -920,6 +1170,7 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
   const requestPayout = useCallback(
     (sellerId: string, amountUSD: number, payoutMethod: string, accountSummary: string) => {
       setState((s) => {
+        if (!canSellerMutate(s, undefined, sellerId)) return s;
         const store = s.stores.find((st) => st.sellerId === sellerId);
         const newPayout: SellerPayout = {
           id: `pay-${Date.now()}`,
@@ -937,26 +1188,51 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
     []
   );
 
-  const updatePayoutStatus = useCallback((payoutId: string, status: PayoutStatus, notes?: string) => {
-    setState((s) => ({
-      ...s,
-      payouts: s.payouts.map((p) =>
-        p.id === payoutId
-          ? { ...p, status, notes: notes ?? p.notes, reviewedAt: new Date().toISOString() }
-          : p
-      ),
-    }));
-  }, []);
+  const updatePayoutStatus = useCallback(
+    (payoutId: string, status: PayoutStatus, notes?: string, payoutReference?: string) => {
+      setState((s) => {
+        if (s.currentUser.role !== "super_admin") return s;
+        const target = s.payouts.find((p) => p.id === payoutId);
+        return {
+          ...s,
+          payouts: s.payouts.map((p) =>
+            p.id === payoutId
+              ? {
+                  ...p,
+                  status,
+                  notes: notes ?? p.notes,
+                  payoutReference: payoutReference ?? p.payoutReference,
+                  reviewedAt: new Date().toISOString(),
+                }
+              : p
+          ),
+          auditLogs: [
+            {
+              id: `aud-${Date.now()}`,
+              actor: "Super Admin",
+              action: `Marked payout ${status}`,
+              target: `${target?.storeName ?? payoutId}${payoutReference ? ` (Ref: ${payoutReference})` : ""}`,
+              timestamp: new Date().toISOString(),
+            },
+            ...s.auditLogs,
+          ],
+        };
+      });
+    },
+    []
+  );
 
   const updatePlatformSettings = useCallback((updates: Partial<PlatformSettings>) => {
-    setState((s) => ({
-      ...s,
-      platformSettings: { ...s.platformSettings, ...updates },
-    }));
+    setState((s) =>
+      s.currentUser.role !== "super_admin"
+        ? s
+        : { ...s, platformSettings: { ...s.platformSettings, ...updates } }
+    );
   }, []);
 
   const upsertCategory = useCallback((category: Category) => {
     setState((s) => {
+      if (s.currentUser.role !== "super_admin") return s;
       const exists = s.categories.some((c) => c.id === category.id);
       return {
         ...s,
@@ -968,37 +1244,51 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const deleteCategory = useCallback((categoryId: string) => {
-    setState((s) => ({
-      ...s,
-      categories: s.categories.filter((c) => c.id !== categoryId),
-    }));
+    setState((s) =>
+      s.currentUser.role !== "super_admin"
+        ? s
+        : { ...s, categories: s.categories.filter((c) => c.id !== categoryId) }
+    );
   }, []);
 
   const toggleLanguageActive = useCallback((code: LanguageCode) => {
-    setState((s) => ({
-      ...s,
-      languages: s.languages.map((l) =>
-        l.code === code && !l.isDefault ? { ...l, isActive: !l.isActive } : l
-      ),
-    }));
+    setState((s) =>
+      s.currentUser.role !== "super_admin"
+        ? s
+        : {
+            ...s,
+            languages: s.languages.map((l) =>
+              l.code === code && !l.isDefault ? { ...l, isActive: !l.isActive } : l
+            ),
+          }
+    );
   }, []);
 
   const updateCurrencyConfig = useCallback((code: CurrencyCode, updates: Partial<CurrencyConfig>) => {
-    setState((s) => ({
-      ...s,
-      currencies: s.currencies.map((c) => (c.code === code ? { ...c, ...updates } : c)),
-    }));
+    setState((s) =>
+      s.currentUser.role !== "super_admin"
+        ? s
+        : {
+            ...s,
+            currencies: s.currencies.map((c) => (c.code === code ? { ...c, ...updates } : c)),
+          }
+    );
   }, []);
 
   const updateCountryConfig = useCallback((code: string, updates: Partial<CountryConfig>) => {
-    setState((s) => ({
-      ...s,
-      countries: s.countries.map((c) => (c.code === code ? { ...c, ...updates } : c)),
-    }));
+    setState((s) =>
+      s.currentUser.role !== "super_admin"
+        ? s
+        : {
+            ...s,
+            countries: s.countries.map((c) => (c.code === code ? { ...c, ...updates } : c)),
+          }
+    );
   }, []);
 
   const upsertBanner = useCallback((banner: PromotionalBanner) => {
     setState((s) => {
+      if (s.currentUser.role !== "super_admin") return s;
       const exists = s.banners.some((b) => b.id === banner.id);
       return {
         ...s,
@@ -1017,13 +1307,25 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
   }, []);
 
   const resetDemoState = useCallback(() => {
-    localStorage.removeItem(STORAGE_KEY);
-    setState(DEFAULT_STATE);
+    if (!isDemoModeEnabled()) return;
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      writeDemoUiCookie(DEFAULT_STATE);
+    }
+    clientSnapshot = { state: DEFAULT_STATE, isHydrated: true };
+    storeListeners.forEach((listener) => listener());
   }, []);
+
+  const demoModeEnabled = isDemoModeEnabled(undefined, { allowAppUrlFallback: true });
 
   const value: MarketplaceContextValue = {
     ...state,
     isHydrated,
+    demoModeEnabled,
     direction,
     t,
     formatProductPrice,
@@ -1033,6 +1335,8 @@ export function MarketplaceProvider({ children }: { children: React.ReactNode })
     setCountry,
     switchDemoRole,
     loginAsCustomer,
+    updateCustomerProfile,
+    updateSellerProfile,
     logoutToGuest,
     addToCart,
     updateCartQuantity,

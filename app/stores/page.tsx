@@ -41,13 +41,13 @@ export default function StoresDirectoryPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <div className="relative">
-              <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+              <Search className="pointer-events-none absolute top-2.5 start-3 h-4 w-4 text-slate-400" />
               <input
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search stores..."
-                className="w-56 rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs"
+                className="w-56 rounded-xl border border-slate-200 bg-white py-2 ps-9 pe-3 text-xs"
               />
             </div>
             <select
@@ -59,15 +59,33 @@ export default function StoresDirectoryPage() {
               {storeCountries.map((code) => {
                 const c = countries.find((x) => x.code === code);
                 return (
-                  <option key={code} value={code}>
-                    {c?.flag} {c?.name ?? code}
-                  </option>
+                    <option key={code} value={code}>
+                      {code} — {c?.name ?? code}
+                    </option>
                 );
               })}
             </select>
           </div>
         </div>
 
+        {activeStores.length === 0 ? (
+          <div className="mt-8 rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+            <p className="text-base font-semibold text-slate-900">No stores match your filter</p>
+            <p className="mt-1 text-sm text-slate-500">
+              Try resetting your search keyword or country selection.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setCountryFilter("all");
+              }}
+              className="mt-4 rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white"
+            >
+              Show All Stores
+            </button>
+          </div>
+        ) : (
         <div className="mt-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {activeStores.map((store) => {
             const country = countries.find((c) => c.code === store.countryCode);
@@ -76,19 +94,36 @@ export default function StoresDirectoryPage() {
               <Link
                 key={store.id}
                 href={`/store/${store.slug}`}
-                className="group overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:-translate-y-0.5 hover:shadow-md"
+                className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:-translate-y-0.5 hover:shadow-md"
               >
                 <div
-                  className="flex h-28 items-end justify-between p-5"
+                  className="relative flex h-32 items-end justify-between overflow-hidden p-5"
                   style={{
                     background: `linear-gradient(135deg, ${store.bannerPalette[0]}, ${store.bannerPalette[1]})`,
                   }}
                 >
-                  <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white text-base font-bold text-slate-900 shadow-sm">
-                    {store.logoText}
-                  </span>
-                  <span className="rounded-full bg-black/30 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
-                    {country?.flag} Base: {store.baseCurrency}
+                  {store.bannerUrl && (
+                    <img
+                      src={store.bannerUrl}
+                      alt={`${store.storeName} banner`}
+                      loading="lazy"
+                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-slate-950/20 to-transparent" />
+                  <div className="relative z-10 flex h-14 w-14 items-center justify-center overflow-hidden rounded-2xl border-2 border-white bg-white shadow-sm">
+                    {store.logoUrl ? (
+                      <img
+                        src={store.logoUrl}
+                        alt={store.storeName}
+                        className="h-full w-full object-contain p-1"
+                      />
+                    ) : (
+                      <span className="text-base font-bold text-slate-900">{store.logoText}</span>
+                    )}
+                  </div>
+                  <span className="relative z-10 rounded-full bg-slate-950/75 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                    {country?.name ?? store.countryCode} ({store.countryCode}) • {store.baseCurrency}
                   </span>
                 </div>
                 <div className="p-5">
@@ -118,6 +153,7 @@ export default function StoresDirectoryPage() {
             );
           })}
         </div>
+        )}
       </div>
     </StorefrontShell>
   );

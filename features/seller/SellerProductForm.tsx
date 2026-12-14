@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import { Plus, Trash2, Upload } from "lucide-react";
+import { AlertCircle, Plus, Trash2, Upload } from "lucide-react";
 import type { Product, ProductVariant, SellerStore } from "@/types";
 import { useMarketplace } from "@/hooks/useMarketplace";
 import { validateUploadFile } from "@/lib/security/validation";
+import { ProductArtwork } from "@/components/ui/ProductArtwork";
 
 interface SellerProductFormProps {
   store: SellerStore;
@@ -31,6 +32,13 @@ export function SellerProductForm({
   );
   const [stockQuantity, setStockQuantity] = useState(String(editingProduct?.stockQuantity ?? 20));
   const [status, setStatus] = useState<Product["status"]>(editingProduct?.status ?? "active");
+  const [productType, setProductType] = useState<"physical" | "digital">(
+    editingProduct?.productType ?? "physical"
+  );
+  const [weightGrams, setWeightGrams] = useState(
+    editingProduct?.weightGrams ? String(editingProduct.weightGrams) : ""
+  );
+  const [dimensions, setDimensions] = useState(editingProduct?.dimensions ?? "");
   const [shortDescription, setShortDescription] = useState(editingProduct?.shortDescription ?? "");
   const [description, setDescription] = useState(editingProduct?.description ?? "");
   const [seoTitle, setSeoTitle] = useState(editingProduct?.seoTitle ?? "");
@@ -40,6 +48,7 @@ export function SellerProductForm({
   );
   const [newImageUrl, setNewImageUrl] = useState("");
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>(
     editingProduct?.variants ?? [
       { id: "v-default-1", sku: `${store.logoText}-NEW-001-STD`, size: "Standard", color: "Default", stockQuantity: 20 },
@@ -79,6 +88,26 @@ export function SellerProductForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    const parsedBase = Number(basePrice);
+    const parsedDiscount = discountPrice ? Number(discountPrice) : undefined;
+    if (title.trim().length < 3) {
+      setFormError("Product title must be at least 3 characters.");
+      return;
+    }
+    if (!sku.trim()) {
+      setFormError("SKU is required.");
+      return;
+    }
+    if (Number.isNaN(parsedBase) || parsedBase <= 0) {
+      setFormError("Base price must be greater than 0.");
+      return;
+    }
+    if (parsedDiscount !== undefined && (Number.isNaN(parsedDiscount) || parsedDiscount >= parsedBase || parsedDiscount <= 0)) {
+      setFormError("Discount price must be greater than 0 and lower than the base price.");
+      return;
+    }
+
     const slug =
       editingProduct?.slug ??
       `${title
@@ -95,15 +124,22 @@ export function SellerProductForm({
       title: title.trim(),
       shortDescription: shortDescription.trim() || title.trim(),
       description: description.trim() || shortDescription.trim() || title.trim(),
-      specifications: editingProduct?.specifications ?? { Store: store.storeName, BaseCurrency: store.baseCurrency },
-      basePrice: Math.max(0, Number(basePrice) || 0),
-      discountPrice: discountPrice ? Math.max(0, Number(discountPrice)) : undefined,
+      specifications: editingProduct?.specifications ?? {
+        Store: store.storeName,
+        BaseCurrency: store.baseCurrency,
+        Type: productType === "digital" ? "Digital Download" : "Physical Item",
+      },
+      basePrice: parsedBase,
+      discountPrice: parsedDiscount,
       baseCurrency: store.baseCurrency,
       brand: brand.trim() || store.storeName,
       status,
-      badges: discountPrice ? ["Special Offer"] : ["New Arrival"],
+      productType,
+      weightGrams: weightGrams ? Math.max(0, Number(weightGrams) || 0) : undefined,
+      dimensions: dimensions.trim() || undefined,
+      badges: parsedDiscount ? ["Special Offer"] : ["New Arrival"],
       isNewArrival: true,
-      isSpecialOffer: Boolean(discountPrice),
+      isSpecialOffer: Boolean(parsedDiscount),
       ratingAvg: editingProduct?.ratingAvg ?? 5.0,
       reviewCount: editingProduct?.reviewCount ?? 0,
       stockQuantity: Math.max(0, Number(stockQuantity) || 0),
@@ -143,6 +179,13 @@ export function SellerProductForm({
           </button>
         )}
       </div>
+
+      {formError && (
+        <div className="flex items-center gap-2 rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-800">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          {formError}
+        </div>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2">
@@ -237,6 +280,18 @@ export function SellerProductForm({
         </div>
 
         <div>
+          <label className="text-xs font-semibold text-slate-700">Product Type</label>
+          <select
+            value={productType}
+            onChange={(e) => setProductType(e.target.value as "physical" | "digital")}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+          >
+            <option value="physical">Physical Shipped Item</option>
+            <option value="digital">Digital / Downloadable Product</option>
+          </select>
+        </div>
+
+        <div>
           <label className="text-xs font-semibold text-slate-700">Brand</label>
           <input
             value={brand}
@@ -245,7 +300,32 @@ export function SellerProductForm({
           />
         </div>
 
-        <div>
+        {productType === "physical" && (
+          <>
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Weight (grams)</label>
+              <input
+                type="number"
+                min="0"
+                value={weightGrams}
+                onChange={(e) => setWeightGrams(e.target.value)}
+                placeholder="e.g. 450"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-700">Dimensions (L × W × H)</label>
+              <input
+                value={dimensions}
+                onChange={(e) => setDimensions(e.target.value)}
+                placeholder="e.g. 30 × 20 × 8 cm"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+              />
+            </div>
+          </>
+        )}
+
+        <div className="sm:col-span-2">
           <label className="text-xs font-semibold text-slate-700">Short Summary</label>
           <input
             value={shortDescription}
@@ -295,14 +375,18 @@ export function SellerProductForm({
           </label>
         </div>
         {uploadError && <p className="text-xs text-rose-600">{uploadError}</p>}
-        <div className="flex flex-wrap gap-2 pt-1">
+        <div className="flex flex-wrap gap-3 pt-2">
           {imageUrls.map((url, idx) => (
-            <div key={idx} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1 text-[11px]">
-              <span className="max-w-[160px] truncate">{url.startsWith("data:") ? `Uploaded Image ${idx + 1}` : url}</span>
+            <div
+              key={idx}
+              className="relative h-16 w-16 overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
+            >
+              <ProductArtwork src={url} alt={`Product preview ${idx + 1}`} />
               <button
                 type="button"
                 onClick={() => setImageUrls((p) => p.filter((_, i) => i !== idx))}
-                className="text-rose-600"
+                aria-label="Remove image"
+                className="absolute top-1 end-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/80 text-[11px] font-bold text-white"
               >
                 ×
               </button>

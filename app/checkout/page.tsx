@@ -2,11 +2,24 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, CheckCircle2, CreditCard, Lock, PackageCheck, Store } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  CreditCard,
+  Lock,
+  PackageCheck,
+  Store,
+} from "lucide-react";
 import { StorefrontShell } from "@/components/layout/StorefrontShell";
 import { useMarketplace } from "@/hooks/useMarketplace";
 import type { ParentOrder, PaymentMethodType } from "@/types";
-import { convertCurrency, convertToUSD, formatMoney, resolveSettlementCurrency } from "@/utils/currency";
+import {
+  convertCurrency,
+  convertToUSD,
+  formatMoney,
+  resolveSettlementCurrency,
+} from "@/utils/currency";
 
 export default function CheckoutPage() {
   const {
@@ -24,8 +37,10 @@ export default function CheckoutPage() {
     t,
   } = useMarketplace();
 
-  const savedAddr = addresses.find((a) => a.userId === currentUser.id && a.isDefault) ?? addresses[0];
+  const userAddresses = addresses.filter((a) => a.userId === currentUser.id);
+  const savedAddr = userAddresses.find((a) => a.isDefault) ?? userAddresses[0] ?? addresses[0];
 
+  const [selectedAddressId, setSelectedAddressId] = useState(savedAddr?.id ?? "custom");
   const [recipientName, setRecipientName] = useState(savedAddr?.recipientName ?? currentUser.name);
   const [phone, setPhone] = useState(savedAddr?.phone ?? "+1 555 0100");
   const [addressLine1, setAddressLine1] = useState(savedAddr?.addressLine1 ?? "221B Market Street");
@@ -34,6 +49,7 @@ export default function CheckoutPage() {
   const [postalCode, setPostalCode] = useState(savedAddr?.postalCode ?? "94105");
   const [countryCode, setCountryCode] = useState(savedAddr?.countryCode ?? activeCountry);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>("stripe_demo");
+  const [formError, setFormError] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<ParentOrder | null>(null);
 
   const grouped = useMemo(() => {
@@ -51,15 +67,24 @@ export default function CheckoutPage() {
     let ship = 0;
     grouped.forEach(([storeId, items]) => {
       const store = stores.find((s) => s.id === storeId);
+      let storeSubUSD = 0;
       items.forEach((ci) => {
         const prod = products.find((p) => p.id === ci.productId);
         if (!prod) return;
         const v = prod.variants.find((x) => x.id === ci.variantId);
         const unit = v?.priceOverride ?? prod.discountPrice ?? prod.basePrice;
-        sub += convertToUSD(unit, prod.baseCurrency, currencies) * ci.quantity;
+        storeSubUSD += convertToUSD(unit, prod.baseCurrency, currencies) * ci.quantity;
       });
+      sub += storeSubUSD;
       const zone = store?.shippingZones.find((z) => z.countryCode === countryCode && z.isActive);
-      ship += zone ? convertToUSD(zone.baseFee, zone.currency, currencies) : 18;
+      if (!zone) {
+        ship += 18;
+      } else {
+        const subInZone = convertCurrency(storeSubUSD, "USD", zone.currency, currencies);
+        const isFree =
+          Boolean(zone.freeShippingThreshold) && subInZone >= (zone.freeShippingThreshold ?? 0);
+        ship += isFree ? 0 : convertToUSD(zone.baseFee, zone.currency, currencies);
+      }
     });
     return { subtotalUSD: sub, shippingUSD: ship, totalUSD: sub + ship };
   }, [grouped, stores, products, currencies, countryCode]);
@@ -68,15 +93,53 @@ export default function CheckoutPage() {
   const settlementCurrency = resolveSettlementCurrency(paymentMethod, activeCurrency);
   const settlementAmount = convertCurrency(totalUSD, "USD", settlementCurrency, currencies);
 
+  const handleSelectSavedAddress = (addrId: string) => {
+    setSelectedAddressId(addrId);
+    const chosen = addresses.find((a) => a.id === addrId);
+    if (!chosen) return;
+    setRecipientName(chosen.recipientName);
+    setPhone(chosen.phone);
+    setAddressLine1(chosen.addressLine1);
+    setCity(chosen.city);
+    setStateProvince(chosen.stateProvince ?? "");
+    setPostalCode(chosen.postalCode);
+    setCountryCode(chosen.countryCode);
+    const country = countries.find((c) => c.code === chosen.countryCode);
+    if (paymentMethod === "cod_demo" && !country?.codSupported) {
+      setPaymentMethod("stripe_demo");
+    }
+  };
+
+  const handleCountryChange = (nextCode: string) => {
+    setCountryCode(nextCode);
+    const nextCountry = countries.find((c) => c.code === nextCode);
+    if (paymentMethod === "cod_demo" && !nextCountry?.codSupported) {
+      setPaymentMethod("stripe_demo");
+    }
+  };
+
   const handlePlaceOrder = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    if (recipientName.trim().length < 2) {
+      setFormError("Please enter a valid recipient full name.");
+      return;
+    }
+    if (phone.trim().length < 6) {
+      setFormError("Please enter a valid international contact phone number.");
+      return;
+    }
+    if (addressLine1.trim().length < 4 || city.trim().length < 2 || postalCode.trim().length < 2) {
+      setFormError("Please complete street address, city, and postal code.");
+      return;
+    }
     const ord = placeMultiVendorOrder({
-      recipientName,
-      phone,
-      addressLine1,
-      city,
-      stateProvince,
-      postalCode,
+      recipientName: recipientName.trim(),
+      phone: phone.trim(),
+      addressLine1: addressLine1.trim(),
+      city: city.trim(),
+      stateProvince: stateProvince.trim(),
+      postalCode: postalCode.trim(),
       countryCode,
       paymentMethod,
     });
@@ -92,15 +155,16 @@ export default function CheckoutPage() {
               <CheckCircle2 className="h-8 w-8" />
               <div>
                 <span className="text-xs font-bold tracking-wider uppercase">
-                  DEMO ORDER CONFIRMED
+                  DEMO ORDER RECORDED
                 </span>
                 <h1 className="text-2xl font-bold text-slate-900">{t("checkout.orderSuccess")}</h1>
               </div>
             </div>
 
             <p className="mt-3 text-sm text-slate-600">
-              Parent Order <strong>{placedOrder.orderNumber}</strong> was recorded and automatically
-              split into <strong>{placedOrder.subOrders.length}</strong> seller-specific sub-orders.
+              Parent Order <strong>{placedOrder.orderNumber}</strong> was recorded in demo storage
+              and automatically split into <strong>{placedOrder.subOrders.length}</strong>{" "}
+              seller-specific sub-orders.
             </p>
 
             <div className="mt-6 space-y-3">
@@ -120,7 +184,9 @@ export default function CheckoutPage() {
                         {sub.shipment.deliveryMethod.replace(/_/g, " ")})
                       </p>
                     </div>
-                    <span className="font-bold text-slate-900">{formatUSD(sub.subtotalUSD + sub.shippingUSD)}</span>
+                    <span className="font-bold text-slate-900">
+                      {formatUSD(sub.subtotalUSD + sub.shippingUSD)}
+                    </span>
                   </div>
                 );
               })}
@@ -128,11 +194,17 @@ export default function CheckoutPage() {
 
             <div className="mt-8 flex flex-wrap gap-3">
               <Link
-                href="/account"
+                href={`/orders/${placedOrder.id}`}
                 className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white"
               >
                 <PackageCheck className="h-4 w-4" />
-                Track All Seller Shipments
+                View Order & Tracking
+              </Link>
+              <Link
+                href="/account"
+                className="rounded-xl border border-slate-200 px-6 py-3 text-sm font-semibold text-slate-700"
+              >
+                My Account Orders
               </Link>
               <Link
                 href="/products"
@@ -176,12 +248,37 @@ export default function CheckoutPage() {
             {/* Left Form */}
             <div className="space-y-6 lg:col-span-7">
               <div className="rounded-2xl border border-slate-200 bg-white p-6">
-                <h2 className="text-base font-bold text-slate-900">
-                  {t("checkout.shippingAddress")}
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-bold text-slate-900">
+                    {t("checkout.shippingAddress")}
+                  </h2>
+                  {userAddresses.length > 0 && (
+                    <select
+                      aria-label="Choose saved shipping address"
+                      value={selectedAddressId}
+                      onChange={(e) => handleSelectSavedAddress(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+                    >
+                      {userAddresses.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          Saved: {a.label} ({a.city})
+                        </option>
+                      ))}
+                      <option value="custom">Custom Address</option>
+                    </select>
+                  )}
+                </div>
+
+                {formError && (
+                  <div className="mt-4 flex items-center gap-2 rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-800">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    {formError}
+                  </div>
+                )}
+
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Recipient Name</label>
+                    <label className="text-xs font-medium text-slate-600">Recipient Name *</label>
                     <input
                       required
                       value={recipientName}
@@ -190,7 +287,7 @@ export default function CheckoutPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Phone Number</label>
+                    <label className="text-xs font-medium text-slate-600">Phone Number *</label>
                     <input
                       required
                       value={phone}
@@ -199,7 +296,7 @@ export default function CheckoutPage() {
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="text-xs font-medium text-slate-600">Street Address</label>
+                    <label className="text-xs font-medium text-slate-600">Street Address *</label>
                     <input
                       required
                       value={addressLine1}
@@ -208,7 +305,7 @@ export default function CheckoutPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">City</label>
+                    <label className="text-xs font-medium text-slate-600">City *</label>
                     <input
                       required
                       value={city}
@@ -225,7 +322,7 @@ export default function CheckoutPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Postal Code</label>
+                    <label className="text-xs font-medium text-slate-600">Postal Code *</label>
                     <input
                       required
                       value={postalCode}
@@ -234,17 +331,17 @@ export default function CheckoutPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-medium text-slate-600">Country</label>
+                    <label className="text-xs font-medium text-slate-600">Country *</label>
                     <select
                       value={countryCode}
-                      onChange={(e) => setCountryCode(e.target.value)}
+                      onChange={(e) => handleCountryChange(e.target.value)}
                       className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
                     >
                       {countries
                         .filter((c) => c.isActive && c.shippingSupported)
                         .map((c) => (
                           <option key={c.code} value={c.code}>
-                            {c.flag} {c.name}
+                            {c.code} — {c.name}
                           </option>
                         ))}
                     </select>
@@ -260,8 +357,16 @@ export default function CheckoutPage() {
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
                   {[
-                    { id: "stripe_demo", title: "Stripe Card (DEMO ONLY)", sub: "Supports USD, EUR, GBP, AED, AUD, CAD, SGD" },
-                    { id: "paypal_demo", title: "PayPal Express (DEMO ONLY)", sub: "Supports USD, EUR, GBP, AUD, CAD, SGD" },
+                    {
+                      id: "stripe_demo",
+                      title: "Stripe Card (DEMO ONLY)",
+                      sub: "Supports USD, EUR, GBP, AED, AUD, CAD, SGD",
+                    },
+                    {
+                      id: "paypal_demo",
+                      title: "PayPal Express (DEMO ONLY)",
+                      sub: "Supports USD, EUR, GBP, AUD, CAD, SGD",
+                    },
                     {
                       id: "cod_demo",
                       title: "Cash on Delivery (DEMO ONLY)",
@@ -270,7 +375,11 @@ export default function CheckoutPage() {
                         : `Unavailable in ${selectedCountryObj?.name ?? countryCode}`,
                       disabled: !selectedCountryObj?.codSupported,
                     },
-                    { id: "regional_demo", title: "Regional Gateway (DEMO ONLY)", sub: "Supports LKR, INR, AED, SAR" },
+                    {
+                      id: "regional_demo",
+                      title: "Regional Gateway (DEMO ONLY)",
+                      sub: "Supports LKR, INR, AED, SAR",
+                    },
                   ].map((opt) => (
                     <label
                       key={opt.id}
@@ -321,7 +430,7 @@ export default function CheckoutPage() {
                             const prod = products.find((p) => p.id === ci.productId);
                             return (
                               <li key={ci.id} className="flex justify-between">
-                                <span className="truncate pr-2">
+                                <span className="truncate pe-2">
                                   {ci.quantity}× {prod?.title}
                                 </span>
                               </li>

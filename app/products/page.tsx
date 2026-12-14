@@ -5,7 +5,7 @@ import { ProductCatalogView } from "@/features/catalog/ProductCatalogView";
 
 export const metadata: Metadata = {
   title: "Explore Products",
-  description: "Search, filter, and sort international products across verified seller stores.",
+  description: "Search, filter, and sort international products across independent global seller stores.",
 };
 
 export default function ProductsPage() {

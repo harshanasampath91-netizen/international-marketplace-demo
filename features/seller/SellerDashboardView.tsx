@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import {
+  AlertCircle,
   AlertTriangle,
   Boxes,
   CheckCircle2,
@@ -12,8 +13,11 @@ import {
   ExternalLink,
   FolderTree,
   LayoutDashboard,
+  Lock,
   PackagePlus,
+  Search,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   Star,
   Store,
@@ -24,17 +28,117 @@ import {
   Wallet,
 } from "lucide-react";
 import { DashboardShell, type DashboardNavItem } from "@/components/layout/DashboardShell";
+import { StorefrontShell } from "@/components/layout/StorefrontShell";
 import { BarChartCard } from "@/components/ui/BarChartCard";
 import { OrderStatusBadge, PayoutStatusBadge, SellerStatusBadge } from "@/components/ui/StatusBadge";
 import { useMarketplace } from "@/hooks/useMarketplace";
 import { SellerProductForm } from "./SellerProductForm";
 import { SellerDeliveryPanel } from "./SellerDeliveryPanel";
-import type { OrderStatus, Product } from "@/types";
+import { SellerStoreSettingsPanel } from "./SellerStoreSettingsPanel";
+import type { OrderStatus, Product, SellerProfile } from "@/types";
 import { formatMoney } from "@/utils/currency";
+
+function SellerProfileEditor({ seller }: { seller: SellerProfile }) {
+  const { updateSellerProfile } = useMarketplace();
+  const [fullName, setFullName] = useState(seller.fullName);
+  const [phone, setPhone] = useState(seller.phone);
+  const [businessAddress, setBusinessAddress] = useState(seller.businessAddress);
+  const [businessType, setBusinessType] = useState(seller.businessType);
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    updateSellerProfile(seller.id, {
+      fullName: fullName.trim() || seller.fullName,
+      phone: phone.trim() || seller.phone,
+      businessAddress: businessAddress.trim() || seller.businessAddress,
+      businessType: businessType.trim() || seller.businessType,
+    });
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1800);
+  };
+
+  return (
+    <form onSubmit={handleSave} className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-sm">
+      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Seller Profile & Plan</h2>
+          <p className="text-xs text-slate-500">{seller.businessName} • {seller.email}</p>
+        </div>
+        <SellerStatusBadge status={seller.status} />
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="text-xs font-semibold text-slate-700">Owner Full Name</label>
+          <input
+            required
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+          />
+        </div>
+        <div>
+          <label className="text-xs font-semibold text-slate-700">Phone</label>
+          <input
+            required
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="text-xs font-semibold text-slate-700">Business Type</label>
+          <input
+            required
+            value={businessType}
+            onChange={(e) => setBusinessType(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="text-xs font-semibold text-slate-700">Business Address</label>
+          <input
+            required
+            value={businessAddress}
+            onChange={(e) => setBusinessAddress(e.target.value)}
+            className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1 rounded-xl bg-slate-50 p-4 text-xs text-slate-600">
+        <p>
+          <strong>Subscription Plan:</strong> {seller.subscriptionPlan} (${seller.subscriptionMonthlyFee}/mo • {seller.subscriptionStatus})
+        </p>
+        <p>
+          <strong>Commission Rate:</strong>{" "}
+          {seller.customCommissionRate ? `${seller.customCommissionRate}% (Custom Seller Rate)` : "Platform Default"}
+        </p>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white"
+        >
+          Save Profile
+        </button>
+        {saved && (
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+            <CheckCircle2 className="h-4 w-4" /> Profile saved
+          </span>
+        )}
+      </div>
+    </form>
+  );
+}
 
 export function SellerDashboardView() {
   const {
     currentUser,
+    isHydrated,
+    demoModeEnabled,
     sellers,
     stores,
     products,
@@ -47,36 +151,43 @@ export function SellerDashboardView() {
     saveProduct,
     deleteProduct,
     updateSubOrderStatus,
-    updateStoreDetails,
     requestPayout,
     formatUSD,
   } = useMarketplace();
 
   const [activeTab, setActiveTab] = useState("dashboard");
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [productSearch, setProductSearch] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState("all");
   const [payoutAmount, setPayoutAmount] = useState("150");
   const [payoutMethod, setPayoutMethod] = useState("Bank Wire / Wise");
   const [payoutAccount, setPayoutAccount] = useState("IBAN •••• 4419");
-  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [payoutError, setPayoutError] = useState<string | null>(null);
+  const [payoutSuccess, setPayoutSuccess] = useState(false);
 
-  // Resolve active seller & store strictly scoped to this seller
+  // Resolve active seller strictly scoped to authenticated seller (no cross-seller fallback)
   const activeSeller =
-    sellers.find((s) => s.id === currentUser.sellerId) ??
-    sellers.find((s) => s.status === "approved") ??
-    sellers[0];
+    currentUser.role === "seller"
+      ? sellers.find((s) => s.id === currentUser.sellerId)
+      : currentUser.role === "super_admin" && demoModeEnabled
+      ? sellers.find((s) => s.id === currentUser.sellerId) ??
+        sellers.find((s) => s.status === "approved")
+      : undefined;
 
   const activeStore = stores.find((st) => st.sellerId === activeSeller?.id);
-
-  const [storeNameDraft, setStoreNameDraft] = useState(activeStore?.storeName ?? "");
-  const [taglineDraft, setTaglineDraft] = useState(activeStore?.tagline ?? "");
-  const [descDraft, setDescDraft] = useState(activeStore?.description ?? "");
-  const [shippingPolDraft, setShippingPolDraft] = useState(activeStore?.shippingPolicy ?? "");
-  const [returnPolDraft, setReturnPolDraft] = useState(activeStore?.returnPolicy ?? "");
 
   const storeProducts = useMemo(
     () => (activeStore ? products.filter((p) => p.storeId === activeStore.id) : []),
     [products, activeStore]
   );
+
+  const filteredProducts = useMemo(() => {
+    if (!productSearch.trim()) return storeProducts;
+    const q = productSearch.toLowerCase();
+    return storeProducts.filter(
+      (p) => p.title.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)
+    );
+  }, [storeProducts, productSearch]);
 
   const storeSubOrders = useMemo(
     () =>
@@ -85,6 +196,11 @@ export function SellerDashboardView() {
         : [],
     [orders, activeStore]
   );
+
+  const filteredSubOrders = useMemo(() => {
+    if (orderStatusFilter === "all") return storeSubOrders;
+    return storeSubOrders.filter((o) => o.status === orderStatusFilter);
+  }, [storeSubOrders, orderStatusFilter]);
 
   const storeReviews = useMemo(
     () => (activeStore ? reviews.filter((r) => r.storeId === activeStore.id) : []),
@@ -98,6 +214,7 @@ export function SellerDashboardView() {
 
   const metrics = useMemo(() => {
     const totalSalesUSD = storeSubOrders.reduce((s, o) => s + o.subtotalUSD + o.shippingUSD, 0);
+    const totalCommissionUSD = storeSubOrders.reduce((s, o) => s + o.commissionUSD, 0);
     const netEarningsUSD = storeSubOrders.reduce((s, o) => s + o.sellerNetUSD, 0);
     const paidOutUSD = sellerPayouts
       .filter((p) => p.status === "paid")
@@ -108,8 +225,12 @@ export function SellerDashboardView() {
 
     return {
       totalSalesUSD,
+      totalCommissionUSD,
+      netEarningsUSD,
       totalOrders: storeSubOrders.length,
-      pendingOrders: storeSubOrders.filter((o) => o.status !== "delivered" && o.status !== "cancelled").length,
+      pendingOrders: storeSubOrders.filter(
+        (o) => o.status !== "delivered" && o.status !== "cancelled"
+      ).length,
       completedOrders: storeSubOrders.filter((o) => o.status === "delivered").length,
       totalProducts: storeProducts.length,
       activeProducts: storeProducts.filter((p) => p.status === "active").length,
@@ -136,22 +257,89 @@ export function SellerDashboardView() {
     { id: "profile", label: "Profile Settings", icon: UserCog },
   ];
 
-  if (!activeSeller || !activeStore) {
+  if (!isHydrated) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
-        <h1 className="text-2xl font-bold text-slate-900">Seller Store Pending Activation</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Your seller application must be approved by the Super Admin before accessing the Seller
-          Dashboard.
-        </p>
-        <button
-          type="button"
-          onClick={() => switchDemoRole("seller", "sel-1")}
-          className="mt-6 rounded-xl bg-slate-900 px-6 py-3 text-xs font-semibold text-white"
-        >
-          Switch to Approved Demo Seller (Atelier Nord)
-        </button>
-      </div>
+      <StorefrontShell>
+        <div className="mx-auto max-w-3xl px-4 py-20 text-center text-sm text-slate-500">
+          Verifying Seller Studio access...
+        </div>
+      </StorefrontShell>
+    );
+  }
+
+  if (!activeSeller) {
+    return (
+      <StorefrontShell>
+        <div className="mx-auto max-w-xl px-4 py-20 text-center sm:px-6">
+          <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm sm:p-10">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-700">
+              <Lock className="h-7 w-7" />
+            </div>
+            <h1 className="mt-5 text-2xl font-bold text-slate-900">
+              Approved Seller Account Required
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
+              Seller Management Studio is restricted to approved independent seller accounts.
+              Apply to sell on the marketplace or sign in with an approved seller account.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href="/seller/register"
+                className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Apply as a Seller
+              </Link>
+              <Link
+                href="/"
+                className="rounded-xl border border-slate-200 px-5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Return to Marketplace
+              </Link>
+            </div>
+          </div>
+        </div>
+      </StorefrontShell>
+    );
+  }
+
+  if (activeSeller.status !== "approved" || !activeStore) {
+    return (
+      <StorefrontShell>
+        <div className="mx-auto max-w-xl px-4 py-20 text-center sm:px-6">
+          <div className="rounded-3xl border border-amber-200 bg-white p-8 shadow-sm sm:p-10">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-700">
+              <ShieldAlert className="h-7 w-7" />
+            </div>
+            <div className="mt-4 flex justify-center">
+              <SellerStatusBadge status={activeSeller.status} />
+            </div>
+            <h1 className="mt-4 text-2xl font-bold text-slate-900">
+              {activeSeller.status === "pending"
+                ? "Seller Store Pending Approval"
+                : activeSeller.status === "rejected"
+                ? "Seller Application Declined"
+                : "Seller Account Suspended"}
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
+              {activeSeller.status === "pending"
+                ? "Your seller registration is awaiting review by the Website Owner. Management features and store catalog tools remain locked until your application is approved."
+                : activeSeller.status === "rejected"
+                ? `Your application was declined${
+                    activeSeller.rejectionReason ? `: ${activeSeller.rejectionReason}` : "."
+                  }`
+                : "Your seller account is currently suspended and cannot access Seller Management Studio."}
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <Link
+                href="/"
+                className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Return to Marketplace
+              </Link>
+            </div>
+          </div>
+        </div>
+      </StorefrontShell>
     );
   }
 
@@ -159,17 +347,28 @@ export function SellerDashboardView() {
     new Map(storeSubOrders.map((o) => [o.customerId, o.customerName])).entries()
   );
 
-  const handleSaveStoreSettings = (e: React.FormEvent) => {
+  const handlePayoutSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    updateStoreDetails(activeStore.id, {
-      storeName: storeNameDraft || activeStore.storeName,
-      tagline: taglineDraft || activeStore.tagline,
-      description: descDraft || activeStore.description,
-      shippingPolicy: shippingPolDraft || activeStore.shippingPolicy,
-      returnPolicy: returnPolDraft || activeStore.returnPolicy,
-    });
-    setSettingsSaved(true);
-    setTimeout(() => setSettingsSaved(false), 1800);
+    setPayoutError(null);
+    setPayoutSuccess(false);
+    const amt = Number(payoutAmount);
+    if (Number.isNaN(amt) || amt <= 0) {
+      setPayoutError("Enter a valid payout amount greater than $0.");
+      return;
+    }
+    if (amt > metrics.availableEarningsUSD) {
+      setPayoutError(
+        `Requested amount exceeds available balance (${formatUSD(metrics.availableEarningsUSD)}).`
+      );
+      return;
+    }
+    if (!payoutMethod.trim() || !payoutAccount.trim()) {
+      setPayoutError("Please provide payout method and account details.");
+      return;
+    }
+    requestPayout(activeSeller.id, amt, payoutMethod.trim(), payoutAccount.trim());
+    setPayoutSuccess(true);
+    setTimeout(() => setPayoutSuccess(false), 2500);
   };
 
   return (
@@ -184,31 +383,22 @@ export function SellerDashboardView() {
       }}
       headerAction={
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Select Seller Store Demo"
-            value={activeSeller.id}
-            onChange={(e) => {
-              const nextSel = sellers.find((s) => s.id === e.target.value);
-              const nextSt = stores.find((st) => st.sellerId === nextSel?.id);
-              switchDemoRole("seller", e.target.value);
-              if (nextSt) {
-                setStoreNameDraft(nextSt.storeName);
-                setTaglineDraft(nextSt.tagline);
-                setDescDraft(nextSt.description);
-                setShippingPolDraft(nextSt.shippingPolicy);
-                setReturnPolDraft(nextSt.returnPolicy);
-              }
-            }}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
-          >
-            {sellers
-              .filter((s) => s.status === "approved")
-              .map((s) => (
-                <option key={s.id} value={s.id}>
-                  Viewing Store: {s.businessName}
-                </option>
-              ))}
-          </select>
+          {demoModeEnabled && currentUser.role === "super_admin" && (
+            <select
+              aria-label="Select Seller Store Demo"
+              value={activeSeller.id}
+              onChange={(e) => switchDemoRole("seller", e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              {sellers
+                .filter((s) => s.status === "approved")
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Viewing Store: {s.businessName}
+                  </option>
+                ))}
+            </select>
+          )}
           <Link
             href={`/store/${activeStore.slug}`}
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white"
@@ -229,7 +419,11 @@ export function SellerDashboardView() {
               { label: "Completed Orders", value: String(metrics.completedOrders) },
               { label: "Total Products", value: String(metrics.totalProducts) },
               { label: "Active Products", value: String(metrics.activeProducts) },
-              { label: "Low Stock Alerts", value: String(metrics.lowStockProducts), warn: metrics.lowStockProducts > 0 },
+              {
+                label: "Low Stock Alerts",
+                value: String(metrics.lowStockProducts),
+                warn: metrics.lowStockProducts > 0,
+              },
               { label: "Available Earnings", value: formatUSD(metrics.availableEarningsUSD) },
             ].map((kpi) => (
               <div key={kpi.label} className="rounded-2xl border border-slate-200 bg-white p-5">
@@ -248,7 +442,7 @@ export function SellerDashboardView() {
           <div className="grid gap-6 lg:grid-cols-12">
             <div className="lg:col-span-8">
               <BarChartCard
-                title="Monthly Sales Performance (USD Equivalent)"
+                title="Monthly Sales Performance (Demo Trend • USD)"
                 subtitle="6-month trend for your store sub-orders"
                 data={[
                   { label: "Jul", value: 1420 },
@@ -295,16 +489,26 @@ export function SellerDashboardView() {
               <h2 className="text-xl font-bold text-slate-900">{activeStore.storeName}</h2>
               <p className="text-sm text-slate-500">{activeStore.tagline}</p>
               <p className="mt-2 text-xs text-slate-600">
-                Store URL: <code>/store/{activeStore.slug}</code> • Country: {activeStore.countryCode} •
-                Base Currency: {activeStore.baseCurrency}
+                Store URL: <code>/store/{activeStore.slug}</code> • Country: {activeStore.countryCode}{" "}
+                • Base Currency: {activeStore.baseCurrency} • Shipping Zones:{" "}
+                {activeStore.shippingZones.filter((z) => z.isActive).length}
               </p>
             </div>
-            <Link
-              href={`/store/${activeStore.slug}`}
-              className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white"
-            >
-              Open Public Storefront →
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab("store-settings")}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Customize Store & Shipping
+              </button>
+              <Link
+                href={`/store/${activeStore.slug}`}
+                className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white"
+              >
+                Open Public Storefront →
+              </Link>
+            </div>
           </div>
           <p className="mt-4 text-sm text-slate-600">{activeStore.description}</p>
         </div>
@@ -313,86 +517,105 @@ export function SellerDashboardView() {
       {/* 3. PRODUCTS LIST */}
       {activeTab === "products" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-lg font-bold text-slate-900">
-              Store Products ({storeProducts.length})
+              Store Products ({filteredProducts.length})
             </h2>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingProduct(null);
-                setActiveTab("add-product");
-              }}
-              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
-            >
-              + Add New Product
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-2.5 start-3 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="search"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Search title or SKU..."
+                  className="rounded-xl border border-slate-200 bg-white py-2 ps-8 pe-3 text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProduct(null);
+                  setActiveTab("add-product");
+                }}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+              >
+                + Add New Product
+              </button>
+            </div>
           </div>
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Product</th>
-                  <th className="px-4 py-3">SKU</th>
-                  <th className="px-4 py-3">Base Price</th>
-                  <th className="px-4 py-3">Stock</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {storeProducts.map((p) => (
-                  <tr key={p.id}>
-                    <td className="px-4 py-3 font-semibold text-slate-900">{p.title}</td>
-                    <td className="px-4 py-3 font-mono text-slate-500">{p.sku}</td>
-                    <td className="px-4 py-3">
-                      {formatMoney(p.discountPrice ?? p.basePrice, p.baseCurrency, currencies)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={
-                          p.stockQuantity <= p.lowStockThreshold
-                            ? "font-bold text-amber-600"
-                            : "text-slate-700"
-                        }
-                      >
-                        {p.stockQuantity}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 capitalize">{p.status}</td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingProduct(p);
-                          setActiveTab("add-product");
-                        }}
-                        className="mr-2 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
-                        aria-label="Edit product"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteProduct(p.id)}
-                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                        aria-label="Delete product"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </td>
+          {filteredProducts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
+              No products match your search.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Product</th>
+                    <th className="px-4 py-3">SKU</th>
+                    <th className="px-4 py-3">Base Price</th>
+                    <th className="px-4 py-3">Stock</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredProducts.map((p) => (
+                    <tr key={p.id}>
+                      <td className="px-4 py-3 font-semibold text-slate-900">{p.title}</td>
+                      <td className="px-4 py-3 font-mono text-slate-500">{p.sku}</td>
+                      <td className="px-4 py-3">
+                        {formatMoney(p.discountPrice ?? p.basePrice, p.baseCurrency, currencies)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={
+                            p.stockQuantity <= p.lowStockThreshold
+                              ? "font-bold text-amber-600"
+                              : "text-slate-700"
+                          }
+                        >
+                          {p.stockQuantity}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 capitalize">{p.status}</td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProduct(p);
+                            setActiveTab("add-product");
+                          }}
+                          className="mr-2 rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+                          aria-label="Edit product"
+                        >
+                          <Edit3 className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteProduct(p.id)}
+                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                          aria-label="Delete product"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
       {/* 4. ADD / EDIT PRODUCT */}
       {activeTab === "add-product" && (
         <SellerProductForm
+          key={editingProduct?.id ?? "new"}
           store={activeStore}
           editingProduct={editingProduct}
           onSaved={() => {
@@ -449,6 +672,7 @@ export function SellerDashboardView() {
                   <input
                     type="number"
                     min="0"
+                    aria-label={`Stock quantity for ${p.title}`}
                     value={p.stockQuantity}
                     onChange={(e) =>
                       saveProduct({
@@ -468,74 +692,114 @@ export function SellerDashboardView() {
       {/* 7. ORDERS */}
       {activeTab === "orders" && (
         <div className="space-y-4">
-          <h2 className="text-lg font-bold text-slate-900">
-            Seller Sub-Orders ({storeSubOrders.length})
-          </h2>
-          {storeSubOrders.map((sub) => (
-            <div key={sub.id} className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    {sub.subOrderNumber} • {sub.customerName}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    Gross: {formatUSD(sub.subtotalUSD + sub.shippingUSD)} • Commission:{" "}
-                    {formatUSD(sub.commissionUSD)} • Net: <strong>{formatUSD(sub.sellerNetUSD)}</strong>
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <OrderStatusBadge status={sub.status} />
-                  <select
-                    aria-label="Update order status"
-                    value={sub.status}
-                    onChange={(e) => updateSubOrderStatus(sub.id, e.target.value as OrderStatus)}
-                    className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold"
-                  >
-                    {[
-                      "pending",
-                      "confirmed",
-                      "processing",
-                      "ready_for_shipment",
-                      "shipped",
-                      "out_for_delivery",
-                      "delivered",
-                      "cancelled",
-                      "refunded",
-                    ].map((st) => (
-                      <option key={st} value={st}>
-                        {st.replace(/_/g, " ")}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="mt-3 space-y-1 text-xs text-slate-600">
-                {sub.items.map((it) => (
-                  <p key={it.id}>
-                    {it.quantity}× {it.productTitle} {it.variantLabel ? `(${it.variantLabel})` : ""}
-                  </p>
-                ))}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-bold text-slate-900">
+              Seller Sub-Orders ({filteredSubOrders.length})
+            </h2>
+            <select
+              aria-label="Filter sub-orders by status"
+              value={orderStatusFilter}
+              onChange={(e) => setOrderStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+            >
+              <option value="all">All Statuses</option>
+              {[
+                "pending",
+                "confirmed",
+                "processing",
+                "ready_for_shipment",
+                "shipped",
+                "out_for_delivery",
+                "delivered",
+                "cancelled",
+                "refunded",
+              ].map((st) => (
+                <option key={st} value={st}>
+                  {st.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {filteredSubOrders.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
+              No sub-orders found for this filter.
             </div>
-          ))}
+          ) : (
+            filteredSubOrders.map((sub) => (
+              <div key={sub.id} className="rounded-2xl border border-slate-200 bg-white p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">
+                      {sub.subOrderNumber} • {sub.customerName}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Gross: {formatUSD(sub.subtotalUSD + sub.shippingUSD)} • Commission:{" "}
+                      {formatUSD(sub.commissionUSD)} • Net:{" "}
+                      <strong>{formatUSD(sub.sellerNetUSD)}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <OrderStatusBadge status={sub.status} />
+                    <select
+                      aria-label="Update order status"
+                      value={sub.status}
+                      onChange={(e) => updateSubOrderStatus(sub.id, e.target.value as OrderStatus)}
+                      className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold"
+                    >
+                      {[
+                        "pending",
+                        "confirmed",
+                        "processing",
+                        "ready_for_shipment",
+                        "shipped",
+                        "out_for_delivery",
+                        "delivered",
+                        "cancelled",
+                        "refunded",
+                      ].map((st) => (
+                        <option key={st} value={st}>
+                          {st.replace(/_/g, " ")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="mt-3 space-y-1 text-xs text-slate-600">
+                  {sub.items.map((it) => (
+                    <p key={it.id}>
+                      {it.quantity}× {it.productTitle}{" "}
+                      {it.variantLabel ? `(${it.variantLabel})` : ""}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       )}
 
       {/* 8. CUSTOMERS */}
       {activeTab === "customers" && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6">
-          <h2 className="text-lg font-bold text-slate-900">Store Customers ({uniqueCustomers.length})</h2>
-          <div className="mt-4 divide-y divide-slate-100">
-            {uniqueCustomers.map(([cid, cname]) => {
-              const count = storeSubOrders.filter((o) => o.customerId === cid).length;
-              return (
-                <div key={cid} className="flex items-center justify-between py-3 text-sm">
-                  <span className="font-semibold text-slate-900">{cname}</span>
-                  <span className="text-xs text-slate-500">{count} order(s)</span>
-                </div>
-              );
-            })}
-          </div>
+          <h2 className="text-lg font-bold text-slate-900">
+            Store Customers ({uniqueCustomers.length})
+          </h2>
+          {uniqueCustomers.length === 0 ? (
+            <p className="mt-4 text-xs text-slate-500">No buyers have ordered from this store yet.</p>
+          ) : (
+            <div className="mt-4 divide-y divide-slate-100">
+              {uniqueCustomers.map(([cid, cname]) => {
+                const count = storeSubOrders.filter((o) => o.customerId === cid).length;
+                return (
+                  <div key={cid} className="flex items-center justify-between py-3 text-sm">
+                    <span className="font-semibold text-slate-900">{cname}</span>
+                    <span className="text-xs text-slate-500">{count} order(s)</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -543,15 +807,21 @@ export function SellerDashboardView() {
       {activeTab === "reviews" && (
         <div className="space-y-3">
           <h2 className="text-lg font-bold text-slate-900">Store Reviews ({storeReviews.length})</h2>
-          {storeReviews.map((rev) => (
-            <div key={rev.id} className="rounded-2xl border border-slate-200 bg-white p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold text-slate-900">{rev.title}</span>
-                <span className="text-xs font-bold text-amber-600">{rev.rating}.0 ★</span>
-              </div>
-              <p className="mt-1 text-xs text-slate-600">{rev.comment}</p>
+          {storeReviews.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+              No customer reviews on this store yet.
             </div>
-          ))}
+          ) : (
+            storeReviews.map((rev) => (
+              <div key={rev.id} className="rounded-2xl border border-slate-200 bg-white p-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-900">{rev.title}</span>
+                  <span className="text-xs font-bold text-amber-600">{rev.rating}.0 ★</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-600">{rev.comment}</p>
+              </div>
+            ))
+          )}
         </div>
       )}
 
@@ -562,28 +832,55 @@ export function SellerDashboardView() {
       {activeTab === "earnings" && (
         <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6">
           <h2 className="text-lg font-bold text-slate-900">Seller Earnings Ledger</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 text-slate-500">
-                <tr>
-                  <th className="py-2">Sub-Order</th>
-                  <th className="py-2">Gross</th>
-                  <th className="py-2">Platform Commission</th>
-                  <th className="py-2">Net Seller Earnings</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {storeSubOrders.map((sub) => (
-                  <tr key={sub.id}>
-                    <td className="py-3 font-semibold text-slate-900">{sub.subOrderNumber}</td>
-                    <td className="py-3">{formatUSD(sub.subtotalUSD + sub.shippingUSD)}</td>
-                    <td className="py-3 text-rose-600">-{formatUSD(sub.commissionUSD)}</td>
-                    <td className="py-3 font-bold text-emerald-700">{formatUSD(sub.sellerNetUSD)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl bg-slate-50 p-4 text-xs">
+              <p className="text-slate-500">Gross Sales</p>
+              <p className="mt-1 text-lg font-bold text-slate-900">
+                {formatUSD(metrics.totalSalesUSD)}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-4 text-xs">
+              <p className="text-slate-500">Platform Commission Deducted</p>
+              <p className="mt-1 text-lg font-bold text-rose-600">
+                -{formatUSD(metrics.totalCommissionUSD)}
+              </p>
+            </div>
+            <div className="rounded-xl bg-emerald-50 p-4 text-xs">
+              <p className="text-emerald-800">Net Earnings</p>
+              <p className="mt-1 text-lg font-bold text-emerald-700">
+                {formatUSD(metrics.netEarningsUSD)}
+              </p>
+            </div>
           </div>
+
+          {storeSubOrders.length === 0 ? (
+            <p className="text-xs text-slate-500">No earnings entries recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-100 text-slate-500">
+                  <tr>
+                    <th className="py-2">Sub-Order</th>
+                    <th className="py-2">Gross</th>
+                    <th className="py-2">Platform Commission</th>
+                    <th className="py-2">Net Seller Earnings</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {storeSubOrders.map((sub) => (
+                    <tr key={sub.id}>
+                      <td className="py-3 font-semibold text-slate-900">{sub.subOrderNumber}</td>
+                      <td className="py-3">{formatUSD(sub.subtotalUSD + sub.shippingUSD)}</td>
+                      <td className="py-3 text-rose-600">-{formatUSD(sub.commissionUSD)}</td>
+                      <td className="py-3 font-bold text-emerald-700">
+                        {formatUSD(sub.sellerNetUSD)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -591,17 +888,25 @@ export function SellerDashboardView() {
       {activeTab === "payouts" && (
         <div className="grid gap-6 lg:grid-cols-12">
           <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const amt = Number(payoutAmount);
-              if (amt > 0) requestPayout(activeSeller.id, amt, payoutMethod, payoutAccount);
-            }}
-            className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5"
+            onSubmit={handlePayoutSubmit}
+            className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 lg:col-span-5 lg:self-start"
           >
-            <h2 className="text-base font-bold text-slate-900">Request Seller Payout</h2>
+            <h2 className="text-base font-bold text-slate-900">Request Seller Payout (Demo)</h2>
             <p className="text-xs text-slate-500">
               Available balance: <strong>{formatUSD(metrics.availableEarningsUSD)}</strong>
             </p>
+            {payoutError && (
+              <div className="flex items-center gap-2 rounded-xl bg-rose-50 p-3 text-xs font-medium text-rose-800">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {payoutError}
+              </div>
+            )}
+            {payoutSuccess && (
+              <div className="flex items-center gap-2 rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                Payout request submitted for Super Admin review.
+              </div>
+            )}
             <input
               type="number"
               min="1"
@@ -628,117 +933,47 @@ export function SellerDashboardView() {
             />
             <button
               type="submit"
-              className="w-full rounded-xl bg-slate-900 py-3 text-xs font-semibold text-white"
+              disabled={metrics.availableEarningsUSD <= 0}
+              className="w-full rounded-xl bg-slate-900 py-3 text-xs font-semibold text-white disabled:opacity-40"
             >
               Submit Payout Request
             </button>
           </form>
 
           <div className="space-y-3 lg:col-span-7">
-            {sellerPayouts.map((pay) => (
-              <div
-                key={pay.id}
-                className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4"
-              >
-                <div>
-                  <p className="text-sm font-bold text-slate-900">{formatUSD(pay.amountUSD)}</p>
-                  <p className="text-xs text-slate-500">
-                    {pay.payoutMethod} • {pay.accountSummary}
-                  </p>
-                </div>
-                <PayoutStatusBadge status={pay.status} />
+            {sellerPayouts.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                No payout requests submitted yet.
               </div>
-            ))}
+            ) : (
+              sellerPayouts.map((pay) => (
+                <div
+                  key={pay.id}
+                  className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4"
+                >
+                  <div>
+                    <p className="text-sm font-bold text-slate-900">{formatUSD(pay.amountUSD)}</p>
+                    <p className="text-xs text-slate-500">
+                      {pay.payoutMethod} • {pay.accountSummary}
+                      {pay.payoutReference ? ` • Ref: ${pay.payoutReference}` : ""}
+                    </p>
+                  </div>
+                  <PayoutStatusBadge status={pay.status} />
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
       {/* 13. STORE SETTINGS */}
       {activeTab === "store-settings" && (
-        <form
-          onSubmit={handleSaveStoreSettings}
-          className="max-w-2xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
-        >
-          <h2 className="text-lg font-bold text-slate-900">Store Customization & Policies</h2>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Store Name</label>
-            <input
-              value={storeNameDraft || activeStore.storeName}
-              onChange={(e) => setStoreNameDraft(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Tagline</label>
-            <input
-              value={taglineDraft || activeStore.tagline}
-              onChange={(e) => setTaglineDraft(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Description</label>
-            <textarea
-              rows={3}
-              value={descDraft || activeStore.description}
-              onChange={(e) => setDescDraft(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Shipping Policy</label>
-            <textarea
-              rows={2}
-              value={shippingPolDraft || activeStore.shippingPolicy}
-              onChange={(e) => setShippingPolDraft(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">Return Policy</label>
-            <textarea
-              rows={2}
-              value={returnPolDraft || activeStore.returnPolicy}
-              onChange={(e) => setReturnPolDraft(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="flex items-center gap-3">
-            <button
-              type="submit"
-              className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white"
-            >
-              Save Store Settings
-            </button>
-            {settingsSaved && (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                <CheckCircle2 className="h-4 w-4" /> Updated live storefront!
-              </span>
-            )}
-          </div>
-        </form>
+        <SellerStoreSettingsPanel key={activeStore.id} store={activeStore} />
       )}
 
       {/* 14. PROFILE SETTINGS */}
       {activeTab === "profile" && (
-        <div className="max-w-xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-900">Seller Profile & Plan</h2>
-            <SellerStatusBadge status={activeSeller.status} />
-          </div>
-          <div className="space-y-2 text-xs text-slate-600">
-            <p><strong>Owner:</strong> {activeSeller.fullName}</p>
-            <p><strong>Business:</strong> {activeSeller.businessName}</p>
-            <p><strong>Email:</strong> {activeSeller.email}</p>
-            <p><strong>Phone:</strong> {activeSeller.phone}</p>
-            <p><strong>Address:</strong> {activeSeller.businessAddress}</p>
-            <p><strong>Subscription Plan:</strong> {activeSeller.subscriptionPlan} (${activeSeller.subscriptionMonthlyFee}/mo)</p>
-            <p>
-              <strong>Commission Rate:</strong>{" "}
-              {activeSeller.customCommissionRate ? `${activeSeller.customCommissionRate}% (Custom)` : "Platform Default"}
-            </p>
-          </div>
-        </div>
+        <SellerProfileEditor key={activeSeller.id} seller={activeSeller} />
       )}
     </DashboardShell>
   );

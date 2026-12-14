@@ -2,11 +2,21 @@
 
 import React, { useMemo } from "react";
 import Link from "next/link";
-import { AlertCircle, ArrowRight, Minus, Plus, ShoppingBag, Store, Trash2, Truck } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Minus,
+  Plus,
+  ShoppingBag,
+  Store,
+  Trash2,
+  Truck,
+} from "lucide-react";
 import { StorefrontShell } from "@/components/layout/StorefrontShell";
 import { useMarketplace } from "@/hooks/useMarketplace";
 import { ProductArtwork } from "@/components/ui/ProductArtwork";
-import { convertToUSD } from "@/utils/currency";
+import { convertCurrency, convertToUSD } from "@/utils/currency";
 
 export default function CartPage() {
   const {
@@ -18,6 +28,7 @@ export default function CartPage() {
     activeCountry,
     updateCartQuantity,
     removeFromCart,
+    clearCart,
     formatUSD,
     formatProductPrice,
     t,
@@ -36,6 +47,7 @@ export default function CartPage() {
   const totals = useMemo(() => {
     let subtotalUSD = 0;
     let shippingUSD = 0;
+    let hasUnsupportedCountry = false;
 
     groupedBySeller.forEach(([storeId, items]) => {
       const store = stores.find((s) => s.id === storeId);
@@ -49,14 +61,23 @@ export default function CartPage() {
       });
       subtotalUSD += storeSubUSD;
       const zone = store?.shippingZones.find((z) => z.countryCode === activeCountry && z.isActive);
-      const zoneShipUSD = zone ? convertToUSD(zone.baseFee, zone.currency, currencies) : 18;
-      shippingUSD += zoneShipUSD;
+      if (!zone) {
+        hasUnsupportedCountry = true;
+        shippingUSD += 18;
+      } else {
+        const subInZoneCurrency = convertCurrency(storeSubUSD, "USD", zone.currency, currencies);
+        const isFree =
+          Boolean(zone.freeShippingThreshold) &&
+          subInZoneCurrency >= (zone.freeShippingThreshold ?? 0);
+        shippingUSD += isFree ? 0 : convertToUSD(zone.baseFee, zone.currency, currencies);
+      }
     });
 
     return {
       subtotalUSD,
       shippingUSD,
       totalUSD: subtotalUSD + shippingUSD,
+      hasUnsupportedCountry,
     };
   }, [groupedBySeller, stores, products, currencies, activeCountry]);
 
@@ -65,9 +86,21 @@ export default function CartPage() {
   return (
     <StorefrontShell>
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
-        <div className="border-b border-slate-200 pb-6">
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">{t("cart.title")}</h1>
-          <p className="mt-1 text-sm text-slate-500">{t("cart.groupedBySeller")}</p>
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-6">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900">{t("cart.title")}</h1>
+            <p className="mt-1 text-sm text-slate-500">{t("cart.groupedBySeller")}</p>
+          </div>
+          {cart.length > 0 && (
+            <button
+              type="button"
+              onClick={clearCart}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t("cart.clearCart")}
+            </button>
+          )}
         </div>
 
         {cart.length === 0 ? (
@@ -88,11 +121,36 @@ export default function CartPage() {
           <div className="mt-8 grid gap-8 lg:grid-cols-12">
             {/* Seller-Grouped Cart Items */}
             <div className="space-y-6 lg:col-span-8">
+              {totals.hasUnsupportedCountry && (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    One or more stores in your cart do not have an active shipping zone for{" "}
+                    <strong>
+                      {countryObj?.name ?? activeCountry} ({activeCountry})
+                    </strong>
+                    . Standard international fallback fee is estimated below.
+                  </span>
+                </div>
+              )}
+
               {groupedBySeller.map(([storeId, items]) => {
                 const store = stores.find((s) => s.id === storeId);
                 const storeCountry = countries.find((c) => c.code === store?.countryCode);
                 const zone = store?.shippingZones.find(
                   (z) => z.countryCode === activeCountry && z.isActive
+                );
+                const storeSubUSD = items.reduce((sum, ci) => {
+                  const p = products.find((x) => x.id === ci.productId);
+                  if (!p) return sum;
+                  const v = p.variants.find((x) => x.id === ci.variantId);
+                  const unit = v?.priceOverride ?? p.discountPrice ?? p.basePrice;
+                  return sum + convertToUSD(unit, p.baseCurrency, currencies) * ci.quantity;
+                }, 0);
+                const freeShippingUnlocked = Boolean(
+                  zone?.freeShippingThreshold &&
+                    convertCurrency(storeSubUSD, "USD", zone.currency, currencies) >=
+                      zone.freeShippingThreshold
                 );
 
                 return (
@@ -110,17 +168,19 @@ export default function CartPage() {
                           {store?.storeName}
                         </Link>
                         <span className="text-xs text-slate-500">
-                          ({storeCountry?.flag} {storeCountry?.name})
+                          ({storeCountry?.name ?? store?.countryCode} • {store?.countryCode})
                         </span>
                       </div>
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
                         <Truck className="h-3.5 w-3.5 text-emerald-600" />
                         {zone
-                          ? `Ships to ${countryObj?.code}: ${formatProductPrice(
-                              zone.baseFee,
-                              zone.currency
-                            )} (${zone.estimatedDaysMin}–${zone.estimatedDaysMax}d)`
-                          : `Standard international fallback to ${countryObj?.code}`}
+                          ? freeShippingUnlocked
+                            ? `Free shipping unlocked (${zone.estimatedDaysMin}–${zone.estimatedDaysMax}d)`
+                            : `Ships to ${countryObj?.code}: ${formatProductPrice(
+                                zone.baseFee,
+                                zone.currency
+                              )} (${zone.estimatedDaysMin}–${zone.estimatedDaysMax}d)`
+                          : `Fallback shipping estimate to ${countryObj?.code}`}
                       </span>
                     </div>
 
@@ -134,6 +194,7 @@ export default function CartPage() {
                         const variantLabel = [variant?.size, variant?.color]
                           .filter(Boolean)
                           .join(" / ");
+                        const maxQty = variant?.stockQuantity ?? product.stockQuantity;
 
                         return (
                           <div
@@ -155,10 +216,13 @@ export default function CartPage() {
                                 {product.title}
                               </Link>
                               {variantLabel && (
-                                <p className="mt-0.5 text-xs text-slate-500">Option: {variantLabel}</p>
+                                <p className="mt-0.5 text-xs text-slate-500">
+                                  Option: {variantLabel}
+                                </p>
                               )}
                               <p className="mt-1 text-xs font-medium text-slate-600">
-                                {formatProductPrice(rawUnit, product.baseCurrency)} each
+                                {formatProductPrice(rawUnit, product.baseCurrency)} each • {maxQty}{" "}
+                                in stock
                               </p>
                             </div>
 
@@ -177,8 +241,9 @@ export default function CartPage() {
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={item.quantity >= maxQty}
                                   onClick={() => updateCartQuantity(item.id, item.quantity + 1)}
-                                  className="p-2 text-slate-600 hover:text-slate-900"
+                                  className="p-2 text-slate-600 hover:text-slate-900 disabled:opacity-40"
                                   aria-label="Increase quantity"
                                 >
                                   <Plus className="h-3.5 w-3.5" />
@@ -239,7 +304,7 @@ export default function CartPage() {
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
                 >
                   {t("cart.proceedCheckout")}
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-4 w-4 rtl:rotate-180" />
                 </Link>
 
                 <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">

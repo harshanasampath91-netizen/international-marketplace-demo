@@ -1,6 +1,6 @@
-import { requireAuthenticatedSession } from "@/lib/security/route-guard";
+import { requireRoleSession } from "@/lib/security/route-guard";
 
 export default async function SellerDashboardLayout({ children }: { children: React.ReactNode }) {
-  await requireAuthenticatedSession("/seller/dashboard");
+  await requireRoleSession("seller", "/seller/dashboard", { requireApprovedSeller: true });
   return <>{children}</>;
 }

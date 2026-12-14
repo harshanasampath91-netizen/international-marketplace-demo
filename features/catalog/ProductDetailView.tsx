@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -32,6 +32,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
     reviews,
     activeCountry,
     activeCurrency,
+    cart,
     wishlistProductIds,
     currentUser,
     addToCart,
@@ -56,6 +57,17 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewTitle, setReviewTitle] = useState("");
   const [reviewComment, setReviewComment] = useState("");
+  const [reviewSuccess, setReviewSuccess] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoomOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoomOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [zoomOpen]);
 
   const relatedProducts = useMemo(() => {
     if (!product) return [];
@@ -91,6 +103,10 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const baseUnit = activeVariant?.priceOverride ?? product.discountPrice ?? product.basePrice;
   const hasDiscount = Boolean(product.discountPrice && product.discountPrice < product.basePrice);
   const maxStock = activeVariant?.stockQuantity ?? product.stockQuantity;
+  const qtyAlreadyInCart = cart
+    .filter((ci) => ci.productId === product.id && ci.variantId === activeVariant?.id)
+    .reduce((sum, ci) => sum + ci.quantity, 0);
+  const remainingStock = Math.max(0, maxStock - qtyAlreadyInCart);
   const isWishlisted = wishlistProductIds.includes(product.id);
 
   const shippingZone = store.shippingZones.find(
@@ -100,21 +116,26 @@ export function ProductDetailView({ slug }: { slug: string }) {
   const storeCountryObj = countries.find((c) => c.code === store.countryCode);
 
   const handleAddToCart = () => {
-    if (maxStock <= 0) return;
-    addToCart(product.id, quantity, activeVariant?.id);
+    if (remainingStock <= 0) return;
+    addToCart(product.id, Math.min(quantity, remainingStock), activeVariant?.id);
     setAddedFeedback(true);
     setTimeout(() => setAddedFeedback(false), 1800);
   };
 
   const handleBuyNow = () => {
-    if (maxStock <= 0) return;
-    addToCart(product.id, quantity, activeVariant?.id);
+    if (remainingStock <= 0) return;
+    addToCart(product.id, Math.min(quantity, remainingStock), activeVariant?.id);
     router.push("/checkout");
   };
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewTitle.trim() || !reviewComment.trim()) return;
+    setReviewError(null);
+    setReviewSuccess(false);
+    if (reviewTitle.trim().length < 3 || reviewComment.trim().length < 8) {
+      setReviewError("Please write a headline (3+ chars) and review details (8+ chars).");
+      return;
+    }
     addReview({
       productId: product.id,
       storeId: store.id,
@@ -129,6 +150,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
     setReviewTitle("");
     setReviewComment("");
     setReviewRating(5);
+    setReviewSuccess(true);
   };
 
   return (
@@ -170,22 +192,24 @@ export function ProductDetailView({ slug }: { slug: string }) {
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            {product.images.map((img, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => setSelectedImageIdx(idx)}
-                className={`aspect-[4/3] overflow-hidden rounded-2xl border transition ${
-                  selectedImageIdx === idx
-                    ? "border-slate-900 ring-2 ring-slate-900/20"
-                    : "border-slate-200 opacity-75 hover:opacity-100"
-                }`}
-              >
-                <ProductArtwork src={img} alt={`${product.title} view ${idx + 1}`} />
-              </button>
-            ))}
-          </div>
+          {product.images.length > 1 && (
+            <div className="grid grid-cols-3 gap-3">
+              {product.images.map((img, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setSelectedImageIdx(idx)}
+                  className={`aspect-[4/3] overflow-hidden rounded-2xl border transition ${
+                    selectedImageIdx === idx
+                      ? "border-slate-900 ring-2 ring-slate-900/20"
+                      : "border-slate-200 opacity-75 hover:opacity-100"
+                  }`}
+                >
+                  <ProductArtwork src={img} alt={`${product.title} view ${idx + 1}`} />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Product Info & Purchase Controls */}
@@ -278,15 +302,17 @@ export function ProductDetailView({ slug }: { slug: string }) {
 
           {/* Stock, Quantity, Add to Cart, Buy Now */}
           <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span
                 className={`font-semibold ${
-                  maxStock > 0 ? "text-emerald-700" : "text-rose-600"
+                  remainingStock > 0 ? "text-emerald-700" : "text-rose-600"
                 }`}
               >
-                {maxStock > 0
-                  ? `${t("product.inStock")} — ${maxStock} units available`
-                  : t("product.outOfStock")}
+                {maxStock <= 0
+                  ? t("product.outOfStock")
+                  : remainingStock <= 0
+                  ? `All ${maxStock} available unit(s) are already in your cart`
+                  : `${t("product.inStock")} — ${remainingStock} remaining (${maxStock} total)`}
               </span>
             </div>
 
@@ -303,7 +329,9 @@ export function ProductDetailView({ slug }: { slug: string }) {
                 <span className="w-10 text-center text-sm font-semibold">{quantity}</span>
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.min(Math.max(1, maxStock), q + 1))}
+                  onClick={() =>
+                    setQuantity((q) => Math.min(Math.max(1, remainingStock), q + 1))
+                  }
                   className="p-3 text-slate-600 hover:text-slate-900"
                   aria-label="Increase quantity"
                 >
@@ -313,7 +341,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
 
               <button
                 type="button"
-                disabled={maxStock <= 0}
+                disabled={remainingStock <= 0}
                 onClick={handleAddToCart}
                 className={`flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold transition ${
                   addedFeedback
@@ -322,12 +350,16 @@ export function ProductDetailView({ slug }: { slug: string }) {
                 }`}
               >
                 {addedFeedback ? <Check className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
-                {addedFeedback ? t("product.addedToCart") : t("product.addToCart")}
+                {addedFeedback
+                  ? t("product.addedToCart")
+                  : remainingStock <= 0 && maxStock > 0
+                  ? "Max Stock in Cart"
+                  : t("product.addToCart")}
               </button>
 
               <button
                 type="button"
-                disabled={maxStock <= 0}
+                disabled={remainingStock <= 0}
                 onClick={handleBuyNow}
                 className="rounded-xl border border-slate-900 bg-white px-5 py-3 text-sm font-semibold text-slate-900 transition hover:bg-slate-50 disabled:opacity-40"
               >
@@ -353,17 +385,27 @@ export function ProductDetailView({ slug }: { slug: string }) {
           <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-xs font-bold text-white">
-                  {store.logoText}
-                </span>
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  {store.logoUrl ? (
+                    <img
+                      src={store.logoUrl}
+                      alt={store.storeName}
+                      className="h-full w-full object-contain p-1"
+                    />
+                  ) : (
+                    <span className="text-xs font-bold text-slate-900">{store.logoText}</span>
+                  )}
+                </div>
                 <div>
                   <p className="text-xs text-slate-500">{t("product.soldBy")}</p>
                   <Link
                     href={`/store/${store.slug}`}
-                    className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900 hover:text-emerald-700"
+                    className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-900 hover:text-teal-700"
                   >
                     {store.storeName}
-                    <span>{storeCountryObj?.flag}</span>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                      {storeCountryObj?.name ?? store.countryCode} ({store.countryCode})
+                    </span>
                   </Link>
                 </div>
               </div>
@@ -382,7 +424,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
                   <Truck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                   <div>
                     <p className="font-semibold">
-                      {t("product.shipsTo")} {countryObj?.flag} {countryObj?.name} — Est.{" "}
+                      {t("product.shipsTo")}: {countryObj?.name ?? activeCountry} ({activeCountry}) — Est.{" "}
                       {shippingZone.estimatedDaysMin}–{shippingZone.estimatedDaysMax} business days
                     </p>
                     <p className="mt-0.5 text-slate-500">
@@ -453,7 +495,7 @@ export function ProductDetailView({ slug }: { slug: string }) {
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{rev.comment}</p>
                   <p className="mt-2 text-[11px] text-slate-400">
                     {rev.customerName} ({rev.customerCountry}) •{" "}
-                    {rev.isVerifiedPurchase ? "Verified Marketplace Order" : "Customer"}
+                    {rev.isVerifiedPurchase ? "Demo Sample Review" : "Customer"}
                   </p>
                 </div>
               ))
@@ -462,6 +504,16 @@ export function ProductDetailView({ slug }: { slug: string }) {
 
           <form onSubmit={handleReviewSubmit} className="space-y-3 rounded-xl bg-slate-50 p-5 lg:col-span-5">
             <h3 className="text-sm font-bold text-slate-900">Write a Product Review</h3>
+            {reviewSuccess && (
+              <div className="rounded-xl bg-emerald-50 p-2.5 text-xs font-semibold text-emerald-800">
+                Thank you! Your demo review is now visible.
+              </div>
+            )}
+            {reviewError && (
+              <div className="rounded-xl bg-rose-50 p-2.5 text-xs font-semibold text-rose-800">
+                {reviewError}
+              </div>
+            )}
             <div className="flex items-center gap-2 text-xs">
               <span className="text-slate-600">Rating:</span>
               <select
